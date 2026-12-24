@@ -793,6 +793,7 @@ fn decode_sis_modulus_profile<R: Read>(
         1 => Ok(SisModulusProfileId::Q64Offset59),
         2 => Ok(SisModulusProfileId::Q128OffsetA7F7),
         4 => Ok(SisModulusProfileId::Q128Offset275),
+        5 => Ok(SisModulusProfileId::Q128Offset6A23801F),
         other => Err(SerializationError::InvalidData(format!(
             "unknown SisModulusProfileId tag {other}"
         ))),

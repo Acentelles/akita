@@ -232,9 +232,8 @@ mod tests {
                             [usize::try_from(level - 1).expect("fold level fits usize")]
                         .params
                     };
-                    let akita_params::InnerCommitSecurityRoute::L2 {
-                        norm_proof_shape, ..
-                    } = params.inner().matrix.security_route()
+                    let Some((_, _, norm_proof_shape)) =
+                        params.inner().matrix.security_route().l2_parts()
                     else {
                         panic!("L2 virtual-batch query requires an L2 security route");
                     };

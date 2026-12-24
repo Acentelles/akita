@@ -63,10 +63,14 @@ fn independently_enumerated_l2_candidates(
     let Some(source_moment) = context.source_moment else {
         return Ok(Vec::new());
     };
-    let Some(l2_challenge) =
+    let Some(l2_challenge) = (if request.policy.selective_l2_uses_operator_norm_rejection() {
         akita_challenges::selective_l2_challenge_config(request.dimensions.d_a())
             .map(akita_challenges::FoldChallengeDistribution::SignedSparse)
-    else {
+    } else {
+        akita_challenges::FoldChallengeDistribution::production_for_ring_dim(
+            request.dimensions.d_a(),
+        )
+    }) else {
         return Ok(Vec::new());
     };
     let fold_basis = 1usize

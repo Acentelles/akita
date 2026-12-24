@@ -102,7 +102,8 @@ fn audit_inner_matrix(
         | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => {
             audit_sis_key(label, key, SisMatrixRole::Inner, policy)
         }
-        InnerCommitSecurityRoute::L2 { table_key, .. } => {
+        InnerCommitSecurityRoute::L2 { table_key, .. }
+        | InnerCommitSecurityRoute::L2DeterministicL1 { table_key, .. } => {
             if table_key.policy != policy.sis_security_policy
                 || table_key.table_digest != policy.sis_l2_table_digest
                 || table_key.modulus_profile != policy.sis_modulus_profile
@@ -351,6 +352,9 @@ fn audit_committed_params(
         )?,
         InnerCommitSecurityRoute::L2 {
             response_l2_sq_cap, ..
+        }
+        | InnerCommitSecurityRoute::L2DeterministicL1 {
+            response_l2_sq_cap, ..
         } => {
             let fold_basis = 1usize
                 .checked_shl(params.open().digits.log_basis)
@@ -493,11 +497,10 @@ fn audit_terminal(
         .checked_add(expected_e_field_elems)
         .and_then(|value| value.checked_add(expected_t_field_elems))
         .ok_or_else(|| invalid(label, "terminal response coordinates overflow"))?;
-    if matches!(
-        params.inner.matrix.security_route(),
-        akita_params::InnerCommitSecurityRoute::L2 { .. }
-    ) {
-        if sparse.operator_norm_rejection(d).is_none() {
+    if params.inner.matrix.security_route().is_l2() {
+        if params.inner.matrix.security_route().uses_operator_norm_rejection()
+            && sparse.operator_norm_rejection(d).is_none()
+        {
             return Err(invalid(label, "terminal L2 challenge is not certified"));
         }
         let fold_basis = 1usize
@@ -545,10 +548,12 @@ fn audit_terminal(
             "terminal response shape disagrees with the committed witness geometry",
         ));
     }
-    if params.validate_terminal_linf_cap(group.z_linf_cap).is_err()
-        || group.z_rice_low_bits >= 64
-        || group.z_payload_bytes == 0
-    {
+    let valid_z_wire = if group.is_raw_i16_z() {
+        group.z_coords.checked_mul(2) == Some(group.z_payload_bytes)
+    } else {
+        group.z_rice_low_bits < 64 && group.z_payload_bytes > 0
+    };
+    if params.validate_terminal_linf_cap(group.z_linf_cap).is_err() || !valid_z_wire {
         return Err(invalid(
             label,
             "terminal response shape has invalid wire parameters or exceeds the matrix-certified cap",
@@ -743,6 +748,11 @@ mod tests {
 
         let (table_key, norm_proof_shape) = match terminal.inner.matrix.security_route() {
             InnerCommitSecurityRoute::L2 {
+                table_key,
+                norm_proof_shape,
+                ..
+            }
+            | InnerCommitSecurityRoute::L2DeterministicL1 {
                 table_key,
                 norm_proof_shape,
                 ..

@@ -249,7 +249,9 @@ impl InnerCommitMatrixParams {
     #[must_use]
     pub const fn commit_modulus(&self) -> InnerCommitModulus {
         match self.security_route {
-            InnerCommitSecurityRoute::Linf(_) | InnerCommitSecurityRoute::L2 { .. } => {
+            InnerCommitSecurityRoute::Linf(_)
+            | InnerCommitSecurityRoute::L2 { .. }
+            | InnerCommitSecurityRoute::L2DeterministicL1 { .. } => {
                 InnerCommitModulus::Field
             }
             InnerCommitSecurityRoute::LinfSmallModulus { prime, .. } => {
@@ -323,6 +325,28 @@ impl InnerCommitMatrixParams {
         })
     }
 
+    /// Construct an L2 A matrix priced with the deterministic L1 challenge
+    /// bound (no operator-norm rejection sampling) at its minimum audited rank.
+    pub fn try_new_l2_deterministic_l1_with_min_rank(
+        table_key: SisL2TableKey,
+        input_width: usize,
+        response_l2_sq_cap: u128,
+        norm_proof_shape: PhysicalL2NormProofShape,
+    ) -> Result<Self, AkitaError> {
+        let mut matrix = Self::try_new_l2_with_min_rank(
+            table_key,
+            input_width,
+            response_l2_sq_cap,
+            norm_proof_shape,
+        )?;
+        matrix.security_route = InnerCommitSecurityRoute::L2DeterministicL1 {
+            table_key,
+            response_l2_sq_cap,
+            norm_proof_shape,
+        };
+        Ok(matrix)
+    }
+
     /// Rebuild this matrix for a layout-derived width while preserving its route.
     pub fn try_with_input_width(self, input_width: usize) -> Result<Self, AkitaError> {
         match self.security_route {
@@ -348,11 +372,16 @@ impl InnerCommitMatrixParams {
                     key.ring_dimension as usize,
                 )
             }
-            InnerCommitSecurityRoute::L2 {
+            route @ (InnerCommitSecurityRoute::L2 {
                 table_key,
                 response_l2_sq_cap,
                 norm_proof_shape,
-            } => {
+            }
+            | InnerCommitSecurityRoute::L2DeterministicL1 {
+                table_key,
+                response_l2_sq_cap,
+                norm_proof_shape,
+            }) => {
                 let width = u64::try_from(input_width).map_err(|_| {
                     AkitaError::InvalidSetup("A matrix input width exceeds u64".into())
                 })?;
@@ -365,14 +394,23 @@ impl InnerCommitMatrixParams {
                         self.output_rank
                     )));
                 }
-                let out = Self {
-                    output_rank: self.output_rank,
-                    input_width,
-                    security_route: InnerCommitSecurityRoute::L2 {
+                let security_route = if route.uses_operator_norm_rejection() {
+                    InnerCommitSecurityRoute::L2 {
                         table_key,
                         response_l2_sq_cap,
                         norm_proof_shape,
-                    },
+                    }
+                } else {
+                    InnerCommitSecurityRoute::L2DeterministicL1 {
+                        table_key,
+                        response_l2_sq_cap,
+                        norm_proof_shape,
+                    }
+                };
+                let out = Self {
+                    output_rank: self.output_rank,
+                    input_width,
+                    security_route,
                 };
                 out.validate()?;
                 Ok(out)
@@ -404,6 +442,11 @@ impl InnerCommitMatrixParams {
                 }
             }
             InnerCommitSecurityRoute::L2 {
+                table_key,
+                response_l2_sq_cap,
+                norm_proof_shape,
+            }
+            | InnerCommitSecurityRoute::L2DeterministicL1 {
                 table_key,
                 response_l2_sq_cap,
                 norm_proof_shape,
@@ -500,7 +543,8 @@ impl InnerCommitMatrixParams {
         match self.security_route {
             InnerCommitSecurityRoute::Linf(key)
             | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => Some(key),
-            InnerCommitSecurityRoute::L2 { .. } => None,
+            InnerCommitSecurityRoute::L2 { .. }
+            | InnerCommitSecurityRoute::L2DeterministicL1 { .. } => None,
         }
     }
 
@@ -509,7 +553,8 @@ impl InnerCommitMatrixParams {
         match self.security_route {
             InnerCommitSecurityRoute::Linf(key)
             | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => Some(key.coeff_linf_bound),
-            InnerCommitSecurityRoute::L2 { .. } => None,
+            InnerCommitSecurityRoute::L2 { .. }
+            | InnerCommitSecurityRoute::L2DeterministicL1 { .. } => None,
         }
     }
 
@@ -531,6 +576,20 @@ impl InnerCommitMatrixParams {
                 norm_proof_shape,
             } => {
                 bytes.extend_from_slice(b"akita-l2-route-v1");
+                bytes.extend_from_slice(&table_key.table_digest.0);
+                bytes.extend_from_slice(&table_key.ring_dimension.to_le_bytes());
+                push_usize(bytes, self.output_rank);
+                push_usize(bytes, self.input_width);
+                push_u128(bytes, table_key.collision_l2_sq);
+                push_u128(bytes, response_l2_sq_cap);
+                norm_proof_shape.append_descriptor_bytes(bytes);
+            }
+            InnerCommitSecurityRoute::L2DeterministicL1 {
+                table_key,
+                response_l2_sq_cap,
+                norm_proof_shape,
+            } => {
+                bytes.extend_from_slice(b"akita-l2-deterministic-l1-route-v1");
                 bytes.extend_from_slice(&table_key.table_digest.0);
                 bytes.extend_from_slice(&table_key.ring_dimension.to_le_bytes());
                 push_usize(bytes, self.output_rank);

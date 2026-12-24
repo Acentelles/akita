@@ -54,9 +54,9 @@ pub const fn protocol_dispatch_tier_for_sis_profile(
     profile: SisModulusProfileId,
 ) -> ProtocolRingDispatchTierId {
     match profile {
-        SisModulusProfileId::Q128OffsetA7F7 | SisModulusProfileId::Q128Offset275 => {
-            ProtocolRingDispatchTierId::Fp128
-        }
+        SisModulusProfileId::Q128OffsetA7F7
+        | SisModulusProfileId::Q128Offset275
+        | SisModulusProfileId::Q128Offset6A23801F => ProtocolRingDispatchTierId::Fp128,
         SisModulusProfileId::Q64Offset59 => ProtocolRingDispatchTierId::Fp64,
         SisModulusProfileId::Q32Offset99 => ProtocolRingDispatchTierId::Fp32,
     }

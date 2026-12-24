@@ -188,10 +188,34 @@ fn append_field_coeffs<F: Field + AkitaSerialize, W: Write>(
 }
 
 /// Decode terminal `z` with the exact schedule-owned norm route and wire shape.
+///
+/// Dispatches between fixed-width little-endian `i16` encoding (when
+/// `group.is_raw_i16_z()`) and canonical Golomb-Rice encoding.
 pub fn decode_terminal_z_golomb_payload(
     payload: &[u8],
     group: &TailSegmentGroupLayout,
 ) -> Result<Vec<i16>, AkitaError> {
+    if group.is_raw_i16_z() {
+        let expected_bytes = group
+            .z_coords
+            .checked_mul(2)
+            .ok_or(AkitaError::InvalidProof)?;
+        if payload.len() != expected_bytes || payload.len() != group.z_payload_bytes {
+            return Err(AkitaError::InvalidProof);
+        }
+        let mut values = Vec::with_capacity(group.z_coords);
+        for chunk in payload.chunks_exact(2) {
+            let value = i16::from_le_bytes([chunk[0], chunk[1]]);
+            if group
+                .z_linf_cap
+                .is_some_and(|cap| i128::from(value).unsigned_abs() > cap)
+            {
+                return Err(AkitaError::InvalidProof);
+            }
+            values.push(value);
+        }
+        return Ok(values);
+    }
     if payload.len() > group.z_payload_bytes {
         return Err(AkitaError::InvalidProof);
     }

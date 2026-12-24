@@ -50,6 +50,9 @@ pub enum SelectiveL2ResponseModelId {
     /// below that of the Linf core sized with the moment, which here need not
     /// be an offered Linf candidate.
     TypedProtocolMomentsUniversalLinfFoldDigitsV1,
+    /// `TypedProtocolMomentsV1` with deterministic L1 challenge bounds for
+    /// selective L2 folds (no operator-norm rejection sampling).
+    TypedProtocolMomentsDeterministicL1V1,
 }
 
 impl SelectiveL2ResponseModelId {
@@ -59,6 +62,7 @@ impl SelectiveL2ResponseModelId {
             Self::Disabled => 0,
             Self::TypedProtocolMomentsV1 => 1,
             Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => 2,
+            Self::TypedProtocolMomentsDeterministicL1V1 => 3,
         }
     }
 
@@ -70,6 +74,9 @@ impl SelectiveL2ResponseModelId {
             Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => {
                 "TypedProtocolMomentsUniversalLinfFoldDigitsV1"
             }
+            Self::TypedProtocolMomentsDeterministicL1V1 => {
+                "TypedProtocolMomentsDeterministicL1V1"
+            }
         }
     }
 
@@ -78,8 +85,9 @@ impl SelectiveL2ResponseModelId {
     pub(crate) const fn propagates_source_moments(self) -> bool {
         match self {
             Self::Disabled => false,
-            Self::TypedProtocolMomentsV1 => true,
-            Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => true,
+            Self::TypedProtocolMomentsV1
+            | Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1
+            | Self::TypedProtocolMomentsDeterministicL1V1 => true,
         }
     }
 
@@ -88,9 +96,19 @@ impl SelectiveL2ResponseModelId {
     /// universal fold policy.
     pub(crate) const fn models_recursive_linf_fold_digits(self) -> bool {
         match self {
-            Self::Disabled => false,
-            Self::TypedProtocolMomentsV1 => true,
-            Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => false,
+            Self::Disabled | Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => false,
+            Self::TypedProtocolMomentsV1 | Self::TypedProtocolMomentsDeterministicL1V1 => true,
+        }
+    }
+
+    /// Whether selective L2 folds use certified operator-norm rejection
+    /// sampling (true) or deterministic L1 challenge bounds (false).
+    pub const fn uses_operator_norm_rejection(self) -> bool {
+        match self {
+            Self::TypedProtocolMomentsDeterministicL1V1 => false,
+            Self::Disabled
+            | Self::TypedProtocolMomentsV1
+            | Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => true,
         }
     }
 }
@@ -302,6 +320,13 @@ impl PlannerPolicy {
     pub fn models_recursive_linf_fold_digits(&self) -> bool {
         self.selective_l2_response_model
             .models_recursive_linf_fold_digits()
+    }
+
+    /// Whether selective L2 folds use certified operator-norm rejection
+    /// sampling (true) or deterministic L1 challenge bounds (false).
+    pub const fn selective_l2_uses_operator_norm_rejection(&self) -> bool {
+        self.selective_l2_response_model
+            .uses_operator_norm_rejection()
     }
 
     /// Validate extension-field geometry and return the challenge-field width.

@@ -86,4 +86,5 @@ pub use subring_packing_geometry::SubringCoefficientPackingGeometry;
 pub use tail_segments::{
     terminal_sent_blocks, TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape,
     DEV_PROTOCOL, SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT, TERMINAL_BLOCK_DIGEST_BYTES,
+    TERMINAL_Z_RAW_I16_RICE_LOW_BITS,
 };

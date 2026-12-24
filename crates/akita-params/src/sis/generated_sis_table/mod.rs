@@ -40,6 +40,6 @@ pub(crate) fn sis_max_widths(
         SisModulusProfileId::Q64Offset59 => q64::sis_max_widths(d, coeff_linf_bound),
         SisModulusProfileId::Q128OffsetA7F7 => q128::sis_max_widths(d, coeff_linf_bound),
         // No generated rows: lookups resolve `SisModulusProfileId::row_owner` before this dispatch.
-        SisModulusProfileId::Q128Offset275 => None,
+        SisModulusProfileId::Q128Offset275 | SisModulusProfileId::Q128Offset6A23801F => None,
     }
 }

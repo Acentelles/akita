@@ -311,7 +311,8 @@ fn inner_occurrence(
             key.modulus_profile,
             ScheduleSisBound::Linf(key.coeff_linf_bound),
         ),
-        InnerCommitSecurityRoute::L2 { table_key, .. } => (
+        InnerCommitSecurityRoute::L2 { table_key, .. }
+        | InnerCommitSecurityRoute::L2DeterministicL1 { table_key, .. } => (
             table_key.modulus_profile,
             ScheduleSisBound::L2Squared(table_key.collision_l2_sq),
         ),

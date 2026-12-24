@@ -98,13 +98,26 @@ where
         } else {
             None
         };
-        let zigzag_width =
-            akita_params::golomb_rice_zigzag_width(plan.linf_cap().unwrap_or(i16::MAX as u128));
-        if akita_params::golomb_rice_total_wire_bits(centered, plan.rice_low_bits(), zigzag_width)?
-            > plan.payload_bytes().saturating_mul(8)
-        {
-            return Ok(None);
-        }
+        let is_raw_i16 = plan.rice_low_bits() == akita_params::TERMINAL_Z_RAW_I16_RICE_LOW_BITS;
+        let zigzag_width = if is_raw_i16 {
+            if centered.len().saturating_mul(2) != plan.payload_bytes() {
+                return Err(AkitaError::InvalidSize {
+                    expected: plan.payload_bytes(),
+                    actual: centered.len().saturating_mul(2),
+                });
+            }
+            0
+        } else {
+            let zigzag_width = akita_params::golomb_rice_zigzag_width(
+                plan.linf_cap().unwrap_or(i16::MAX as u128),
+            );
+            if akita_params::golomb_rice_total_wire_bits(centered, plan.rice_low_bits(), zigzag_width)?
+                > plan.payload_bytes().saturating_mul(8)
+            {
+                return Ok(None);
+            }
+            zigzag_width
+        };
         Ok(Some((
             Self {
                 witness,
@@ -129,6 +142,23 @@ where
             return Err(AkitaError::InvalidInput(
                 "accepted terminal fold used with a different operation context".into(),
             ));
+        }
+        if self.rice_low_bits == akita_params::TERMINAL_Z_RAW_I16_RICE_LOW_BITS {
+            let centered = self.witness.centered_coeffs_flat();
+            let mut payload = Vec::with_capacity(centered.len().saturating_mul(2));
+            for &value in centered {
+                let coeff = i16::try_from(value).map_err(|_| {
+                    AkitaError::Internal("terminal response coordinate exceeds i16".into())
+                })?;
+                payload.extend_from_slice(&coeff.to_le_bytes());
+            }
+            if payload.len() != self.payload_bytes {
+                return Err(AkitaError::Internal(
+                    "raw i16 terminal response length disagrees with scheduled payload budget"
+                        .into(),
+                ));
+            }
+            return Ok(payload);
         }
         let values = self
             .witness

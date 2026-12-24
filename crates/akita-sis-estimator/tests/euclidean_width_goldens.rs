@@ -69,6 +69,9 @@ fn euclidean_width_goldens_match_checked_in_l2_table() {
             }
             AkitaModulusProfileId::Q128OffsetA7F7 => SisModulusProfileId::Q128OffsetA7F7,
             AkitaModulusProfileId::Q128Offset275 => SisModulusProfileId::Q128Offset275,
+            AkitaModulusProfileId::Q128Offset6A23801F => {
+                SisModulusProfileId::Q128Offset6A23801F
+            }
         };
         let key = sis_l2_table_key_for_collision_sq(
             DEFAULT_SIS_SECURITY_POLICY,

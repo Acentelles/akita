@@ -77,5 +77,10 @@ name = "catalog_security"
 path = "examples/catalog_security.rs"
 required-features = ["catalog-security"]
 
+[[example]]
+name = "track_a_norm_slack"
+path = "examples/track_a_norm_slack.rs"
+required-features = ["catalog-gen"]
+
 [lints]
 workspace = true

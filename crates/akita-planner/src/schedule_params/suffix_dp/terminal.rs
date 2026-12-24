@@ -80,10 +80,14 @@ pub(crate) fn terminal_direct_suffix_cost(
     let (mut terminal_params, certified_linf_cap) =
         akita_params::TerminalFoldParams::try_from_expanded_group(terminal_lp.clone())?;
     if route_guide != Some(CandidateInnerRoute::Linf) {
-        if let Some(l2_challenge) =
+        if let Some(l2_challenge) = if policy.selective_l2_uses_operator_norm_rejection() {
             akita_challenges::selective_l2_challenge_config(terminal_params.d_a())
                 .map(akita_challenges::FoldChallengeDistribution::SignedSparse)
-        {
+        } else {
+            akita_challenges::FoldChallengeDistribution::production_for_ring_dim(
+                terminal_params.d_a(),
+            )
+        } {
             let fold_basis = 1usize
                 .checked_shl(terminal_lp.open().digits.log_basis)
                 .ok_or_else(|| AkitaError::InvalidSetup("terminal L2 basis overflow".into()))?;

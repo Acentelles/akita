@@ -181,6 +181,9 @@ where
             | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
             InnerCommitSecurityRoute::L2 {
                 response_l2_sq_cap, ..
+            }
+            | InnerCommitSecurityRoute::L2DeterministicL1 {
+                response_l2_sq_cap, ..
             } => Some(response_l2_sq_cap),
         };
         if plan.ring_dimension() != parameters.inner_commit_matrix_params().ring_dimension()

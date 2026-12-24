@@ -20,6 +20,8 @@ static Q128_COMPLETE_SOURCE_PLANS: [OnceLock<CompressionChainPlan>; Q128_COMPLET
 // share cells even though their field byte length and key domain coincide.
 static Q128_OFFSET275_COMPLETE_SOURCE_PLANS: [OnceLock<CompressionChainPlan>;
     Q128_COMPLETE_SOURCE_COUNT] = [const { OnceLock::new() }; Q128_COMPLETE_SOURCE_COUNT];
+static Q128_OFFSET6A23801F_COMPLETE_SOURCE_PLANS: [OnceLock<CompressionChainPlan>;
+    Q128_COMPLETE_SOURCE_COUNT] = [const { OnceLock::new() }; Q128_COMPLETE_SOURCE_COUNT];
 static Q64_COMPLETE_SOURCE_PLANS: [OnceLock<CompressionChainPlan>; Q64_COMPLETE_SOURCE_COUNT] =
     [const { OnceLock::new() }; Q64_COMPLETE_SOURCE_COUNT];
 static Q32_COMPLETE_SOURCE_PLANS: [OnceLock<CompressionChainPlan>; Q32_COMPLETE_SOURCE_COUNT] =
@@ -33,6 +35,9 @@ fn complete_source_plan_cache(
     match modulus_profile {
         SisModulusProfileId::Q128OffsetA7F7 => Q128_COMPLETE_SOURCE_PLANS.get(index),
         SisModulusProfileId::Q128Offset275 => Q128_OFFSET275_COMPLETE_SOURCE_PLANS.get(index),
+        SisModulusProfileId::Q128Offset6A23801F => {
+            Q128_OFFSET6A23801F_COMPLETE_SOURCE_PLANS.get(index)
+        }
         SisModulusProfileId::Q64Offset59 => Q64_COMPLETE_SOURCE_PLANS.get(index),
         SisModulusProfileId::Q32Offset99 => Q32_COMPLETE_SOURCE_PLANS.get(index),
     }

@@ -435,6 +435,9 @@ where
             | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
             InnerCommitSecurityRoute::L2 {
                 response_l2_sq_cap, ..
+            }
+            | InnerCommitSecurityRoute::L2DeterministicL1 {
+                response_l2_sq_cap, ..
             } => {
                 if groups.len() != 1 || group.group_index != 0 {
                     return Err(AkitaError::InvalidSetup(

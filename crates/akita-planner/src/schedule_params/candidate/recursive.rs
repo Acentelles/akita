@@ -63,7 +63,8 @@ impl CandidateInnerRoute {
         match route {
             akita_params::InnerCommitSecurityRoute::Linf(_)
             | akita_params::InnerCommitSecurityRoute::LinfSmallModulus { .. } => Self::Linf,
-            akita_params::InnerCommitSecurityRoute::L2 { .. } => Self::L2,
+            akita_params::InnerCommitSecurityRoute::L2 { .. }
+            | akita_params::InnerCommitSecurityRoute::L2DeterministicL1 { .. } => Self::L2,
         }
     }
 }
@@ -681,9 +682,12 @@ fn append_selective_l2_candidates(
     let (false, Some(source_moment)) = (seeds.is_empty(), source_moment) else {
         return Ok(());
     };
-    let Some(l2_challenge) = akita_challenges::selective_l2_challenge_config(dimensions.d_a())
-        .map(akita_challenges::FoldChallengeDistribution::SignedSparse)
-    else {
+    let Some(l2_challenge) = (if policy.selective_l2_uses_operator_norm_rejection() {
+        akita_challenges::selective_l2_challenge_config(dimensions.d_a())
+            .map(akita_challenges::FoldChallengeDistribution::SignedSparse)
+    } else {
+        akita_challenges::FoldChallengeDistribution::production_for_ring_dim(dimensions.d_a())
+    }) else {
         return Ok(());
     };
     let fold_basis = 1usize

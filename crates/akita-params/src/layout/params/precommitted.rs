@@ -576,10 +576,11 @@ impl GroupOpenPhaseParams {
         let config = self.fold_challenge_config();
         match self.opening_method() {
             OpeningMethod::EvaluationTrace => {
-                let rejection =
-                    matches!(matrix.security_route(), InnerCommitSecurityRoute::L2 { .. })
-                        .then(|| config.operator_norm_rejection(d_a))
-                        .flatten();
+                let rejection = matrix
+                    .security_route()
+                    .uses_operator_norm_rejection()
+                    .then(|| config.operator_norm_rejection(d_a))
+                    .flatten();
                 FoldChallengeFamily::new(
                     FoldChallengeDrawDomain::EvaluationTrace,
                     d_a,

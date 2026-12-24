@@ -60,13 +60,18 @@ pub fn selective_l2_inner_matrix(
             geometry.fold_digit_count,
         )?,
     };
-    let challenge_mass = geometry
-        .fold_challenge_config
-        .operator_norm_rejection(geometry.ring_dimension)
-        .map_or_else(
-            || FoldChallengeNorms::new(geometry.fold_challenge_config).l1_norm,
-            |rejection| u128::from(rejection.threshold),
-        );
+    let uses_op_norm = policy.selective_l2_uses_operator_norm_rejection();
+    let challenge_mass = if uses_op_norm {
+        geometry
+            .fold_challenge_config
+            .operator_norm_rejection(geometry.ring_dimension)
+            .map_or_else(
+                || FoldChallengeNorms::new(geometry.fold_challenge_config).l1_norm,
+                |rejection| u128::from(rejection.threshold),
+            )
+    } else {
+        FoldChallengeNorms::new(geometry.fold_challenge_config).l1_norm
+    };
     let collision_l2_sq =
         role_a_collision_l2_sq_for_response_bound(challenge_mass, response_l2_sq_cap)
             .ok_or_else(|| AkitaError::InvalidSetup("L2 collision bound overflow".into()))?;
@@ -84,13 +89,23 @@ pub fn selective_l2_inner_matrix(
     if min_secure_l2_rank(table_key, width).is_none() {
         return Ok(None);
     }
-    InnerCommitMatrixParams::try_new_l2_with_min_rank(
-        table_key,
-        geometry.inner_width,
-        response_l2_sq_cap,
-        norm_proof_shape,
-    )
-    .map(Some)
+    if uses_op_norm {
+        InnerCommitMatrixParams::try_new_l2_with_min_rank(
+            table_key,
+            geometry.inner_width,
+            response_l2_sq_cap,
+            norm_proof_shape,
+        )
+        .map(Some)
+    } else {
+        InnerCommitMatrixParams::try_new_l2_deterministic_l1_with_min_rank(
+            table_key,
+            geometry.inner_width,
+            response_l2_sq_cap,
+            norm_proof_shape,
+        )
+        .map(Some)
+    }
 }
 
 /// Construct the canonical SIS-table key for one role and ring dimension.

@@ -258,7 +258,11 @@ fn select_crt_ntt_params_for_modulus<F: Field + CanonicalEncoding, const D: usiz
         }
         return Ok(ProtocolCrtNttParams::Q64(CrtNttParamSet::new(Q64_PRIMES)));
     }
-    if FieldCrtBases::<F>::Q128 && (modulus == Q128_MODULUS || modulus == a7f7_q128_modulus) {
+    if FieldCrtBases::<F>::Q128
+        && (modulus == Q128_MODULUS
+            || modulus == a7f7_q128_modulus
+            || modulus == SisModulusProfileId::Q128Offset6A23801F.modulus())
+    {
         if D >= 64 {
             validate_profile_crt_ring_degree(D, Q128_MAX_RING_D)?;
         }
@@ -312,7 +316,9 @@ pub fn centered_quotient_requires_i16_tail(
         SisModulusProfileId::Q64Offset59 => {
             CrtCapacity::from_prime_moduli(Q64_PRIMES.map(|prime| prime.p as u128))
         }
-        SisModulusProfileId::Q128OffsetA7F7 | SisModulusProfileId::Q128Offset275 => {
+        SisModulusProfileId::Q128OffsetA7F7
+        | SisModulusProfileId::Q128Offset275
+        | SisModulusProfileId::Q128Offset6A23801F => {
             CrtCapacity::from_prime_moduli(q128_primes().map(|prime| prime.p as u128))
         }
     };

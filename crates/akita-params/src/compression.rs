@@ -242,7 +242,9 @@ pub const COMPRESSION_POLICY: CompressionPolicyId =
 #[must_use]
 pub const fn compression_ring_dimensions(profile: SisModulusProfileId) -> [usize; 2] {
     match profile {
-        SisModulusProfileId::Q128OffsetA7F7 | SisModulusProfileId::Q128Offset275 => [32, 16],
+        SisModulusProfileId::Q128OffsetA7F7
+        | SisModulusProfileId::Q128Offset275
+        | SisModulusProfileId::Q128Offset6A23801F => [32, 16],
         SisModulusProfileId::Q64Offset59 => [64, 32],
         SisModulusProfileId::Q32Offset99 => [128, 64],
     }

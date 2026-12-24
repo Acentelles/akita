@@ -727,7 +727,8 @@ mod sis_schedule_width_audit {
             let width = u64::try_from(lp.inner_width()).expect("inner width should fit in u64");
             let a_rank = match lp.inner().matrix.security_route() {
                 InnerCommitSecurityRoute::Linf(key) => min_secure_rank(key, width),
-                InnerCommitSecurityRoute::L2 { table_key, .. } => {
+                InnerCommitSecurityRoute::L2 { table_key, .. }
+                | InnerCommitSecurityRoute::L2DeterministicL1 { table_key, .. } => {
                     min_secure_l2_rank(table_key, width)
                 }
                 InnerCommitSecurityRoute::LinfSmallModulus { key, prime } => {

@@ -278,6 +278,9 @@ impl DigitRangePlan {
             | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
             InnerCommitSecurityRoute::L2 {
                 norm_proof_shape, ..
+            }
+            | InnerCommitSecurityRoute::L2DeterministicL1 {
+                norm_proof_shape, ..
             } => {
                 norm_proof_shape.validate()?;
                 Some(PhysicalL2NormShape {

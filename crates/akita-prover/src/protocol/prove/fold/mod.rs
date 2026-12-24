@@ -8,7 +8,7 @@ use jolt_field::AdditiveGroup;
 mod commitment;
 pub(super) use commitment::{commit_next_witness, CommittedNextWitness};
 
-use akita_params::{InnerCommitSecurityRoute, OpeningClaimsLayout};
+use akita_params::OpeningClaimsLayout;
 use akita_types::{
     batch_l2_virtual_evaluations, CoefficientPackingBatchSemantics, DigitRangeEqualityPoint,
     OpeningFamily, PhysicalResponsePlan, RelationRangeImagePlan,

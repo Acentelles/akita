@@ -774,6 +774,9 @@ fn price_terminal_candidate(
             ) | (
                 akita_params::InnerCommitSecurityRoute::L2 { .. },
                 akita_params::InnerCommitSecurityRoute::L2 { .. }
+            ) | (
+                akita_params::InnerCommitSecurityRoute::L2DeterministicL1 { .. },
+                akita_params::InnerCommitSecurityRoute::L2DeterministicL1 { .. }
             )
         );
         if direct_step.params.d_a() != guide.d_a()

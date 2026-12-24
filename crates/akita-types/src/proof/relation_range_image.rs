@@ -7,9 +7,9 @@ use akita_error::AkitaError;
 use jolt_field::{Field, Ring};
 
 use akita_params::{
-    CommittedGroupParams, DigitRangePlan, FlatBooleanDomain, InnerCommitSecurityRoute,
-    OpeningClaimsLayout, PhysicalL2NormProofShape, RelationAddressGeometry, RelationRowFamily,
-    RelationWitnessGeometry, WitnessLayout,
+    CommittedGroupParams, DigitRangePlan, FlatBooleanDomain, OpeningClaimsLayout,
+    PhysicalL2NormProofShape, RelationAddressGeometry, RelationRowFamily, RelationWitnessGeometry,
+    WitnessLayout,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -56,11 +56,7 @@ impl PhysicalResponsePlan {
         params: &CommittedGroupParams,
         plan: &RelationRangeImagePlan,
     ) -> Result<Option<Self>, AkitaError> {
-        let InnerCommitSecurityRoute::L2 {
-            norm_proof_shape: shape,
-            ..
-        } = params.inner().matrix.security_route()
-        else {
+        let Some((_, _, shape)) = params.inner().matrix.security_route().l2_parts() else {
             return Ok(None);
         };
         shape.validate()?;

@@ -79,6 +79,9 @@ pub fn terminal_response_planner_bytes(
     let [group] = shape.layout.groups.as_slice() else {
         return checked_terminal_response_bytes(field_bits, shape, scheduled_z_bytes);
     };
+    if group.is_raw_i16_z() {
+        return checked_terminal_response_bytes(field_bits, shape, scheduled_z_bytes);
+    }
     let Some(z_payload_bytes) =
         crate::tail_golomb_rice_low_bits::golomb_rice_l2_planner_payload_bytes(
             group.z_coords,

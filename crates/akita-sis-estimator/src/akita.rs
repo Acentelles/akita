@@ -25,6 +25,9 @@ pub enum AkitaModulusProfileId {
     /// `2^128 - 275`. Owns no generated rows; see
     /// [`akita_params::sis::SisModulusProfileId::Q128Offset275`].
     Q128Offset275,
+    /// `2^128 - 0x6A23801F`. Owns no generated rows; see
+    /// [`akita_params::sis::SisModulusProfileId::Q128Offset6A23801F`].
+    Q128Offset6A23801F,
 }
 
 impl AkitaModulusProfileId {
@@ -44,6 +47,7 @@ impl AkitaModulusProfileId {
             "q24" | "Q24Minus2523807" => Ok(Self::Q24Minus2523807),
             "q128" | "Q128OffsetA7F7" => Ok(Self::Q128OffsetA7F7),
             "q128_offset275" | "Q128Offset275" => Ok(Self::Q128Offset275),
+            "q128_offset6a23801f" | "Q128Offset6A23801F" => Ok(Self::Q128Offset6A23801F),
             _ => Err(EstimatorError::InvalidParameter {
                 field: "modulus_profile",
                 reason: format!("unknown Akita modulus profile {label:?}"),
@@ -66,6 +70,9 @@ impl AkitaModulusProfileId {
             Self::Q128Offset275 => {
                 BigUint::from(akita_params::sis::SisModulusProfileId::Q128Offset275.modulus())
             }
+            Self::Q128Offset6A23801F => BigUint::from(
+                akita_params::sis::SisModulusProfileId::Q128Offset6A23801F.modulus(),
+            ),
         }
     }
 
@@ -82,6 +89,7 @@ impl AkitaModulusProfileId {
             Self::Q24Minus2523807 => "q24",
             Self::Q128OffsetA7F7 => "q128",
             Self::Q128Offset275 => "q128_offset275",
+            Self::Q128Offset6A23801F => "q128_offset6a23801f",
         }
     }
 }
@@ -93,6 +101,9 @@ impl From<akita_params::sis::SisModulusProfileId> for AkitaModulusProfileId {
             akita_params::sis::SisModulusProfileId::Q64Offset59 => Self::Q64Offset59,
             akita_params::sis::SisModulusProfileId::Q128OffsetA7F7 => Self::Q128OffsetA7F7,
             akita_params::sis::SisModulusProfileId::Q128Offset275 => Self::Q128Offset275,
+            akita_params::sis::SisModulusProfileId::Q128Offset6A23801F => {
+                Self::Q128Offset6A23801F
+            }
         }
     }
 }

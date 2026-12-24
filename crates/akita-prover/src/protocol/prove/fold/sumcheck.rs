@@ -232,9 +232,7 @@ where
             let (response_l2_sq, virtual_evaluations) = norm_proof.as_ref().ok_or_else(|| {
                 AkitaError::Internal("stage 1 physical L2 replay has no norm proof".into())
             })?;
-            let InnerCommitSecurityRoute::L2 {
-                response_l2_sq_cap, ..
-            } = lp.inner().matrix.security_route()
+            let Some((_, response_l2_sq_cap, _)) = lp.inner().matrix.security_route().l2_parts()
             else {
                 return Err(AkitaError::Internal(
                     "physical L2 plan disagrees with the A security route".into(),

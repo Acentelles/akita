@@ -174,15 +174,57 @@ pub enum InnerCommitSecurityRoute {
         /// The commitment modulus of this group's inner matrix.
         prime: SmallCommitPrime,
     },
+    /// Complete physical L2 sizing priced with the deterministic L1 challenge
+    /// bound (no operator-norm rejection sampling). Kept last so serialized
+    /// representations of existing variants remain unchanged.
+    L2DeterministicL1 {
+        table_key: SisL2TableKey,
+        response_l2_sq_cap: u128,
+        norm_proof_shape: PhysicalL2NormProofShape,
+    },
 }
 
 impl InnerCommitSecurityRoute {
+    /// Whether this route enforces a physical L2 norm bound (either with
+    /// operator-norm rejection or with the deterministic L1 challenge bound).
+    #[must_use]
+    pub const fn is_l2(self) -> bool {
+        matches!(self, Self::L2 { .. } | Self::L2DeterministicL1 { .. })
+    }
+
+    /// Whether this route draws fold challenges with certified operator-norm
+    /// rejection sampling.
+    #[must_use]
+    pub const fn uses_operator_norm_rejection(self) -> bool {
+        matches!(self, Self::L2 { .. })
+    }
+
+    /// Extract L2 parameters for either L2 variant.
+    #[must_use]
+    pub const fn l2_parts(self) -> Option<(SisL2TableKey, u128, PhysicalL2NormProofShape)> {
+        match self {
+            Self::L2 {
+                table_key,
+                response_l2_sq_cap,
+                norm_proof_shape,
+            }
+            | Self::L2DeterministicL1 {
+                table_key,
+                response_l2_sq_cap,
+                norm_proof_shape,
+            } => Some((table_key, response_l2_sq_cap, norm_proof_shape)),
+            Self::Linf(_) | Self::LinfSmallModulus { .. } => None,
+        }
+    }
+
     /// Modulus profile of the field the relation is stated over.
     #[must_use]
     pub const fn modulus_profile(self) -> SisModulusProfileId {
         match self {
             Self::Linf(key) | Self::LinfSmallModulus { key, .. } => key.modulus_profile,
-            Self::L2 { table_key, .. } => table_key.modulus_profile,
+            Self::L2 { table_key, .. } | Self::L2DeterministicL1 { table_key, .. } => {
+                table_key.modulus_profile
+            }
         }
     }
 
@@ -190,7 +232,9 @@ impl InnerCommitSecurityRoute {
     pub const fn policy(self) -> SisSecurityPolicyId {
         match self {
             Self::Linf(key) | Self::LinfSmallModulus { key, .. } => key.policy,
-            Self::L2 { table_key, .. } => table_key.policy,
+            Self::L2 { table_key, .. } | Self::L2DeterministicL1 { table_key, .. } => {
+                table_key.policy
+            }
         }
     }
 
@@ -198,7 +242,9 @@ impl InnerCommitSecurityRoute {
     pub const fn ring_dimension(self) -> u32 {
         match self {
             Self::Linf(key) | Self::LinfSmallModulus { key, .. } => key.ring_dimension,
-            Self::L2 { table_key, .. } => table_key.ring_dimension,
+            Self::L2 { table_key, .. } | Self::L2DeterministicL1 { table_key, .. } => {
+                table_key.ring_dimension
+            }
         }
     }
 }

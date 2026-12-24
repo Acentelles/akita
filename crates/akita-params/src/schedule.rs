@@ -282,15 +282,16 @@ impl TerminalFoldParams {
     pub fn fold_challenge_family(
         &self,
     ) -> Result<akita_challenges::FoldChallengeFamily, AkitaError> {
-        let rejection = match self.response_l2_sq_cap() {
-            Some(_) => Some(
+        let rejection = if self.inner.matrix.security_route().uses_operator_norm_rejection() {
+            Some(
                 self.fold_challenge_config
                     .operator_norm_rejection(self.d_a())
                     .ok_or_else(|| {
                         AkitaError::InvalidSetup("unsupported terminal L2 challenge policy".into())
                     })?,
-            ),
-            None => None,
+            )
+        } else {
+            None
         };
         akita_challenges::FoldChallengeFamily::new(
             akita_challenges::FoldChallengeDrawDomain::EvaluationTrace,
@@ -356,10 +357,7 @@ impl TerminalFoldParams {
     /// move the admission cap that gates acceptance. Reading the field removes
     /// that gap by construction.
     pub fn certified_response_linf_cap(&self) -> Result<u128, AkitaError> {
-        if matches!(
-            self.inner.matrix.security_route(),
-            crate::sis::InnerCommitSecurityRoute::L2 { .. }
-        ) {
+        if self.inner.matrix.security_route().is_l2() {
             return Err(AkitaError::InvalidSetup(
                 "terminal L2 route has no independent Linf cap".into(),
             ));
@@ -387,7 +385,8 @@ impl TerminalFoldParams {
                     ));
                 }
             }
-            crate::sis::InnerCommitSecurityRoute::L2 { .. } => {
+            crate::sis::InnerCommitSecurityRoute::L2 { .. }
+            | crate::sis::InnerCommitSecurityRoute::L2DeterministicL1 { .. } => {
                 if scheduled_cap.is_some() {
                     return Err(AkitaError::InvalidSetup(
                         "terminal L2 route must not carry an independent Linf cap".into(),
@@ -410,6 +409,9 @@ impl TerminalFoldParams {
             crate::sis::InnerCommitSecurityRoute::Linf(_)
             | crate::sis::InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
             crate::sis::InnerCommitSecurityRoute::L2 {
+                response_l2_sq_cap, ..
+            }
+            | crate::sis::InnerCommitSecurityRoute::L2DeterministicL1 {
                 response_l2_sq_cap, ..
             } => Some(response_l2_sq_cap),
         }
@@ -925,7 +927,8 @@ fn validate_level_opening_execution(
         let linf_route = match matrix.security_route() {
             InnerCommitSecurityRoute::Linf(_) => true,
             InnerCommitSecurityRoute::LinfSmallModulus { .. } => absolute_level == 0,
-            InnerCommitSecurityRoute::L2 { .. } => false,
+            InnerCommitSecurityRoute::L2 { .. }
+            | InnerCommitSecurityRoute::L2DeterministicL1 { .. } => false,
         };
         if !linf_route {
             return Err(AkitaError::InvalidSetup(

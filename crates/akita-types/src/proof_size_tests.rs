@@ -135,6 +135,9 @@ mod tests {
             | InnerCommitSecurityRoute::LinfSmallModulus { .. } => (plan.stage_count(), None),
             InnerCommitSecurityRoute::L2 {
                 norm_proof_shape, ..
+            }
+            | InnerCommitSecurityRoute::L2DeterministicL1 {
+                norm_proof_shape, ..
             } => {
                 let (subclaims, virtual_evaluations) = match norm_proof_shape {
                     PhysicalL2NormProofShape::Direct { .. } => (0, 1),

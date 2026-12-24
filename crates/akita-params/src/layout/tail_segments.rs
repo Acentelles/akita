@@ -59,6 +59,11 @@ pub struct TailSegmentLayout {
     pub logical_num_elems: usize,
 }
 
+/// Sentinel `z_rice_low_bits` value selecting fixed-width little-endian `i16`
+/// terminal `z` encoding instead of Golomb-Rice (for recursion-friendly
+/// internal proofs). Transcript-bound through `TailSegmentLayout`.
+pub const TERMINAL_Z_RAW_I16_RICE_LOW_BITS: u32 = u32::MAX;
+
 /// Per-group terminal segment geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TailSegmentGroupLayout {
@@ -71,13 +76,35 @@ pub struct TailSegmentGroupLayout {
     /// Verifier-enforced coefficient cap for a terminal Linf route.
     ///
     /// `None` means the terminal uses the complete L2 check instead. The wire
-    /// still requires canonical Golomb-Rice encoding within `z_payload_bytes`
-    /// and the signed-i16 coefficient representation.
+    /// requires canonical Golomb-Rice encoding (or fixed-width little-endian
+    /// `i16` when `z_rice_low_bits == TERMINAL_Z_RAW_I16_RICE_LOW_BITS`) within
+    /// `z_payload_bytes` and the signed-i16 coefficient representation.
     pub z_linf_cap: Option<u128>,
-    /// Exact Golomb-Rice remainder width used on the wire.
+    /// Exact Golomb-Rice remainder width used on the wire, or
+    /// [`TERMINAL_Z_RAW_I16_RICE_LOW_BITS`] for fixed-width `i16` encoding.
     pub z_rice_low_bits: u32,
-    /// Scheduled byte budget for this group's Golomb-coded z payload.
+    /// Scheduled byte budget for this group's z payload.
     pub z_payload_bytes: usize,
+}
+
+impl TailSegmentGroupLayout {
+    /// Whether this terminal group uses fixed-width little-endian `i16`
+    /// encoding for `z` instead of Golomb-Rice.
+    #[must_use]
+    pub const fn is_raw_i16_z(&self) -> bool {
+        self.z_rice_low_bits == TERMINAL_Z_RAW_I16_RICE_LOW_BITS
+    }
+
+    /// Convert this group's `z` wire encoding to fixed-width little-endian `i16`.
+    pub fn set_raw_i16_z(&mut self) -> Result<(), AkitaError> {
+        let payload_bytes = self
+            .z_coords
+            .checked_mul(2)
+            .ok_or_else(|| AkitaError::InvalidSetup("raw i16 terminal z payload overflow".into()))?;
+        self.z_rice_low_bits = TERMINAL_Z_RAW_I16_RICE_LOW_BITS;
+        self.z_payload_bytes = payload_bytes;
+        Ok(())
+    }
 }
 
 /// Shape of the clear terminal response payload.
@@ -158,7 +185,12 @@ impl Valid for TailSegmentLayout {
                     "tail segment group has zero z_coords".to_string(),
                 ));
             }
-            if group.z_linf_cap == Some(0) || group.z_rice_low_bits >= 64 {
+            let valid_z_wire = if group.is_raw_i16_z() {
+                group.z_coords.checked_mul(2) == Some(group.z_payload_bytes)
+            } else {
+                group.z_rice_low_bits < 64
+            };
+            if group.z_linf_cap == Some(0) || !valid_z_wire {
                 return Err(SerializationError::InvalidData(
                     "tail segment group has invalid z wire parameters".to_string(),
                 ));
@@ -235,7 +267,8 @@ impl TerminalResponseShape {
                     t_field_elems,
                     z_linf_cap: match params.inner.matrix.security_route() {
                         crate::sis::InnerCommitSecurityRoute::Linf(_) => Some(encoding_scale),
-                        crate::sis::InnerCommitSecurityRoute::L2 { .. } => None,
+                        crate::sis::InnerCommitSecurityRoute::L2 { .. }
+                        | crate::sis::InnerCommitSecurityRoute::L2DeterministicL1 { .. } => None,
                         crate::sis::InnerCommitSecurityRoute::LinfSmallModulus { .. } => {
                             return Err(AkitaError::InvalidSetup(
                                 "terminal fold cannot use a small-modulus inner matrix".into(),
