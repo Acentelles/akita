@@ -48,8 +48,13 @@ pub use verifier::AkitaVerifier;
 
 mod setup_batch;
 mod setup_claims;
+mod stage2_weights;
 pub use setup_batch::{decide_setup_accumulator, verify_setup_batch_deferred};
 pub use setup_claims::{SetupClaimAccumulator, SetupClaimAdvice, SetupPolicy};
+pub use stage2_weights::{
+    decide_stage2_weight_obligations, DeferredStage2WeightObligation, RecordedStage2WeightAdvice,
+    Stage2WeightAdvice, Stage2WeightDescriptor, Stage2WeightValues,
+};
 
 #[cfg(feature = "binary")]
 pub use relation::native_root::MixedRootRelationWeights;

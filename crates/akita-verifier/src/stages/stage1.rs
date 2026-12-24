@@ -9,7 +9,6 @@ use crate::stages::ring_switch::{PreparedStage2Compression, RingSwitchVerifyOutp
 use crate::stages::stage2::Stage2CompressionOracle;
 use akita_algebra::offset_eq::EqPairTensorFamily;
 use akita_error::AkitaError;
-use akita_params::InnerCommitSecurityRoute;
 use akita_params::{CommittedGroupParams, DigitRangePlan};
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
@@ -238,9 +237,7 @@ where
     let physical = physical_plan
         .as_ref()
         .map(|plan| {
-            let InnerCommitSecurityRoute::L2 {
-                response_l2_sq_cap, ..
-            } = lp.inner().matrix.security_route()
+            let Some((_, response_l2_sq_cap, _)) = lp.inner().matrix.security_route().l2_parts()
             else {
                 return Err(AkitaError::InvalidSetup(
                     "physical response plan exists for a non-L2 route".into(),

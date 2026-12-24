@@ -40,13 +40,6 @@ use challenges::derive_multi_group_stage1_challenges;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 use relation_instance::{assemble_relation_instance, validate_fold_payloads};
 
-/// Setup behavior selected once after this fold's Stage 2 rounds.
-pub(crate) enum FoldSetup<'a, 'b, E: Field> {
-    Ordinary,
-    Deferred(&'a mut crate::SetupClaimAccumulator<'b, E>),
-    Offloaded(crate::setup_batch::PreparedOuterSetup<E>),
-}
-
 pub(crate) type SetupPrefixOpening<E> = (Vec<E>, E);
 
 pub(crate) struct PreparedFoldReplay<'a, F: Field, E: Field> {
@@ -178,7 +171,7 @@ where
         prepared.level_layout.stage2_sumcheck(),
     )?;
     let defer = matches!(setup_policy, crate::SetupPolicy::Defer(_));
-    let fold_setup = if let Some(accumulator) = setup_policy.accumulator() {
+    let offloaded_setup = if let Some(accumulator) = setup_policy.accumulator() {
         let inherited = accumulator
             .batch
             .as_ref()
@@ -186,7 +179,7 @@ where
             .map(|(_, statement)| statement);
         match (prepared.stage3, inherited) {
             (Some(successor), Some(inherited)) => {
-                FoldSetup::Offloaded(crate::setup_batch::prepare_outer_setup::<F, E>(
+                Some(crate::setup_batch::prepare_outer_setup::<F, E>(
                     setup,
                     &rs,
                     &stage2_rounds.challenges,
@@ -196,7 +189,7 @@ where
                     inherited,
                 )?)
             }
-            (Some(_), None) => FoldSetup::Ordinary,
+            (Some(_), None) => None,
             (None, inherited) => {
                 if let Some(inherited) = inherited {
                     let coefficients =
@@ -217,15 +210,11 @@ where
                         )?;
                     }
                 }
-                if defer {
-                    FoldSetup::Deferred(accumulator)
-                } else {
-                    FoldSetup::Ordinary
-                }
+                None
             }
         }
     } else {
-        FoldSetup::Ordinary
+        None
     };
     let stage3 = prepared
         .stage3
@@ -237,18 +226,21 @@ where
                 next_params,
                 grinding,
                 level,
-                &fold_setup,
+                offloaded_setup.as_ref(),
             )
         })
         .transpose()?;
     let stage2 = validate_stage2_replay(
         setup,
+        level,
         stage1,
         &rs,
         stage3.as_ref().map(|replay| replay.claim),
         opening_semantics,
         stage2_rounds,
-        fold_setup,
+        offloaded_setup.map(|outer| outer.relation_weight),
+        prepared.stage3.is_some(),
+        setup_policy,
     )?;
     drop(stage2_span);
     Ok(FoldVerifyOutput {

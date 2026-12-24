@@ -3,9 +3,9 @@
 use crate::coefficient_packing_relation::{
     CoefficientPackingVerifierBatchSemantics, CoefficientPackingVerifierGroupSemantics,
 };
-use crate::fold::FoldSetup;
 use crate::relation::evaluation_trace::PreparedEvaluationTrace;
 use crate::relation::Stage2RelationWeights;
+use crate::stage2_weights::{Stage2WeightDescriptor, Stage2WeightValues};
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
 use crate::stages::stage1::Stage1Replay;
 use akita_algebra::{
@@ -141,6 +141,7 @@ pub(crate) struct AkitaStage2Verifier<'a, F: Field, E: Field> {
     alpha: E,
     opening_semantics: Stage2OpeningSemantics<'a, E>,
     physical_l2_families: Vec<EqPairTensorFamily<E>>,
+    advised_weights: Option<Stage2WeightValues<E>>,
     _marker: std::marker::PhantomData<F>,
 }
 
@@ -163,6 +164,9 @@ pub(crate) struct Stage2VerifierInput<'a, F: Field, E: Field> {
     /// Stage 3 setup claim when the setup contribution is deferred.
     pub(crate) setup_claim: Option<E>,
     pub(crate) external_relation_weight: Option<E>,
+    /// Optional complete Stage 2 public-weight advice bypassing relation,
+    /// coefficient-packing, and compression evaluators (§10).
+    pub(crate) advised_weights: Option<Stage2WeightValues<E>>,
     /// Relation lane variable count.
     pub(crate) col_bits: usize,
     /// Relation coefficient variable count.
@@ -208,6 +212,7 @@ where
             alpha,
             setup_claim,
             external_relation_weight,
+            advised_weights,
             col_bits,
             ring_bits,
             opening_semantics,
@@ -238,6 +243,7 @@ where
             alpha,
             opening_semantics,
             physical_l2_families,
+            advised_weights,
             _marker: std::marker::PhantomData,
         })
     }
@@ -249,60 +255,73 @@ where
     E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
 {
     #[tracing::instrument(skip_all, name = "stage2_expected_output_claim")]
-    pub(crate) fn expected_output_claim(&self, challenges: &[E]) -> Result<E, AkitaError> {
+    pub(crate) fn expected_output_claim_with_weights(
+        &self,
+        challenges: &[E],
+    ) -> Result<(E, Stage2WeightValues<E>), AkitaError> {
         let w_eval = {
             let _span = tracing::info_span!("stage2_witness_eval").entered();
             self.witness_eval
         };
 
-        let relation_is_reduced = self.relation_matrix_evaluator.is_reduced_evaluation();
-        let evaluate_relation_weight = || {
-            if let Some(weight) = self.external_relation_weight {
-                return Ok(weight);
-            }
+        let weights = if let Some(advised) = self.advised_weights {
+            advised
+        } else {
+            let relation_is_reduced = self.relation_matrix_evaluator.is_reduced_evaluation();
+            let evaluate_relation_weight = || {
+                if let Some(weight) = self.external_relation_weight {
+                    return Ok(weight);
+                }
 
-            // `cfg_join!` may execute this closure on a Rayon worker which does
-            // not inherit the caller's `stage2_verifier` span. Carry the
-            // authenticated relation mode on this worker-local owner so phase
-            // diagnostics cannot silently lose coefficient-packing folds.
-            let _span =
-                tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
-                    .entered();
-            self.relation_matrix_evaluator.evaluate(
-                challenges,
-                self.setup,
-                self.alpha,
-                self.setup_claim,
-            )
-        };
-        let (relation_weight, coefficient_packing_weight) = match &self.opening_semantics.0 {
-            OpeningFamily::EvaluationTrace(_) => (evaluate_relation_weight()?, E::zero()),
-            OpeningFamily::SubringCoefficientPacking(packing) => {
-                let (relation_weight, coefficient_packing_weight) =
-                    cfg_join!(evaluate_relation_weight, || packing
-                        .weight_at_point(challenges));
-                (relation_weight?, coefficient_packing_weight?)
+                // `cfg_join!` may execute this closure on a Rayon worker which does
+                // not inherit the caller's `stage2_verifier` span. Carry the
+                // authenticated relation mode on this worker-local owner so phase
+                // diagnostics cannot silently lose coefficient-packing folds.
+                let _span =
+                    tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
+                        .entered();
+                self.relation_matrix_evaluator.evaluate(
+                    challenges,
+                    self.setup,
+                    self.alpha,
+                    self.setup_claim,
+                )
+            };
+            let (relation_weight, coefficient_packing_weight) = match &self.opening_semantics.0 {
+                OpeningFamily::EvaluationTrace(_) => (evaluate_relation_weight()?, E::zero()),
+                OpeningFamily::SubringCoefficientPacking(packing) => {
+                    let (relation_weight, coefficient_packing_weight) =
+                        cfg_join!(evaluate_relation_weight, || packing
+                            .weight_at_point(challenges));
+                    (relation_weight?, coefficient_packing_weight?)
+                }
+            };
+            let compression_oracle = {
+                let _span = tracing::info_span!(
+                    "stage2_compression_oracle",
+                    reduced = matches!(
+                        self.compression,
+                        Stage2CompressionOracle::ReducedEvaluation { .. }
+                    )
+                )
+                .entered();
+                evaluate_compression_oracle(
+                    &self.compression,
+                    self.setup,
+                    &self.stage1_point,
+                    challenges,
+                    w_eval,
+                )?
+            };
+            Stage2WeightValues {
+                relation_weight,
+                coefficient_packing_weight,
+                compression_oracle,
             }
         };
-        let compression_oracle = {
-            let _span = tracing::info_span!(
-                "stage2_compression_oracle",
-                reduced = matches!(
-                    self.compression,
-                    Stage2CompressionOracle::ReducedEvaluation { .. }
-                )
-            )
-            .entered();
-            evaluate_compression_oracle(
-                &self.compression,
-                self.setup,
-                &self.stage1_point,
-                challenges,
-                w_eval,
-            )?
-        };
-        let relation_oracle =
-            w_eval * (relation_weight + coefficient_packing_weight) + compression_oracle;
+        let relation_oracle = w_eval
+            * (weights.relation_weight + weights.coefficient_packing_weight)
+            + weights.compression_oracle;
         let trace_oracle = match &self.opening_semantics.0 {
             OpeningFamily::EvaluationTrace(trace) => {
                 let _span = tracing::info_span!("stage2_trace_oracle").entered();
@@ -324,17 +343,20 @@ where
         // A zero batching challenge removes the virtual term. Avoid the
         // unnecessary EqPolynomial evaluation in that degenerate case.
         if self.batching_coeff.is_zero() {
-            return Ok(relation_oracle + trace_oracle + physical_l2_oracle);
+            return Ok((relation_oracle + trace_oracle + physical_l2_oracle, weights));
         }
         let virtual_oracle = {
             let _span = tracing::info_span!("stage2_virtual_oracle").entered();
             let eq_val = EqPolynomial::mle(&self.stage1_point, challenges)?;
             eq_val * w_eval * (w_eval + E::one())
         };
-        Ok(self.batching_coeff * virtual_oracle
-            + relation_oracle
-            + trace_oracle
-            + physical_l2_oracle)
+        Ok((
+            self.batching_coeff * virtual_oracle
+                + relation_oracle
+                + trace_oracle
+                + physical_l2_oracle,
+            weights,
+        ))
     }
 }
 
@@ -387,30 +409,79 @@ where
 }
 
 /// Resolve this fold's setup contribution and check the Stage 2 output claim.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_stage2_replay<F, E>(
     setup: &AkitaVerifierSetup<F>,
+    level: u32,
     stage1: Stage1Replay<'_, E>,
     rs: &RingSwitchVerifyOutput<E>,
     setup_claim: Option<E>,
     opening_semantics: Stage2OpeningSemantics<'_, E>,
     replay: Stage2RoundReplay<E>,
-    fold_setup: FoldSetup<'_, '_, E>,
+    offloaded_relation_weight: Option<E>,
+    is_offloaded_stage3: bool,
+    setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
 ) -> Result<Stage2Output<E>, AkitaError>
 where
     F: Field + CanonicalEncoding + AkitaSerialize,
     E: FpExtEncoding<F> + ExtField<F> + Ring + AkitaSerialize + MulBaseUnreduced<F>,
 {
-    let external_relation_weight = match fold_setup {
-        FoldSetup::Ordinary => None,
-        FoldSetup::Offloaded(outer) => Some(outer.relation_weight),
-        FoldSetup::Deferred(accumulator) => Some(
+    let has_coefficient_packing = matches!(
+        opening_semantics.0,
+        OpeningFamily::SubringCoefficientPacking(_)
+    );
+    let need_descriptor = setup_policy
+        .accumulator()
+        .is_some_and(|acc| acc.has_stage2_weight_advice() || acc.record_stage2_weights);
+    let descriptor = need_descriptor.then(|| Stage2WeightDescriptor {
+        level,
+        alpha: rs.alpha,
+        stage1_point: stage1.stage1_point.clone(),
+        stage2_challenges: replay.challenges.clone(),
+        witness_eval: replay.witness_eval,
+        setup_claim,
+        has_coefficient_packing,
+    });
+
+    let defer_setup = matches!(setup_policy, crate::SetupPolicy::Defer(_));
+    let advised_weights = if defer_setup {
+        if let Some(accumulator) = setup_policy.accumulator() {
+            if accumulator.has_stage2_weight_advice() {
+                Some(
+                    accumulator.resolve_stage2_weights(
+                        descriptor
+                            .clone()
+                            .expect("descriptor constructed when stage2 advice is present"),
+                    )?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let external_relation_weight = if advised_weights.is_some() {
+        None
+    } else if let Some(weight) = offloaded_relation_weight {
+        Some(weight)
+    } else if defer_setup && !is_offloaded_stage3 {
+        let accumulator = setup_policy
+            .accumulator()
+            .expect("SetupPolicy::Defer carries an accumulator");
+        Some(
             rs.relation_matrix_evaluator
                 .eval_flat_at_point_with_external_setup::<F>(
                     &replay.challenges,
                     rs.alpha,
                     |query| accumulator.resolve(query),
                 )?,
-        ),
+        )
+    } else {
+        None
     };
 
     let witness_eval = replay.witness_eval;
@@ -424,6 +495,7 @@ where
         alpha: rs.alpha,
         setup_claim,
         external_relation_weight,
+        advised_weights,
         col_bits: rs.relation_address_geometry.relation_lane_variable_count(),
         ring_bits: rs
             .relation_address_geometry
@@ -433,9 +505,15 @@ where
         physical_l2_families: stage1.physical_l2_families,
     })?;
 
-    let expected = stage2_verifier.expected_output_claim(&replay.challenges)?;
+    let (expected, computed_weights) =
+        stage2_verifier.expected_output_claim_with_weights(&replay.challenges)?;
     if replay.output_claim != expected {
         return Err(AkitaError::InvalidProof);
+    }
+    if advised_weights.is_none() {
+        if let (Some(accumulator), Some(desc)) = (setup_policy.accumulator(), descriptor) {
+            accumulator.record_stage2_weight(desc, computed_weights);
+        }
     }
     Ok(Stage2Output {
         point: replay.challenges,
@@ -688,6 +766,7 @@ mod tests {
             alpha,
             setup_claim: None,
             external_relation_weight: None,
+            advised_weights: None,
             col_bits: relation_address_geometry.relation_lane_variable_count(),
             ring_bits: relation_address_geometry.relation_coefficient_variable_count(),
             opening_semantics: Stage2OpeningSemantics::packing(&batch, &[(0, scalar_opening)])

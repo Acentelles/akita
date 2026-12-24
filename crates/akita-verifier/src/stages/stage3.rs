@@ -1,7 +1,6 @@
 //! Verifier for the setup-product sumcheck — the verifier counterpart to the
 //! prover-side `AkitaStage3Prover`.
 
-use crate::fold::FoldSetup;
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
 #[cfg(test)]
 use akita_algebra::eq_poly::{EqPolynomial, SplitEqEvals};
@@ -117,7 +116,7 @@ pub(crate) fn verify_stage3<F, E>(
     next_params: &CommittedGroupParams,
     grinding: &mut akita_types::VerifierGrinding<'_, '_>,
     level: u32,
-    fold_setup: &FoldSetup<'_, '_, E>,
+    offloaded: Option<&crate::setup_batch::PreparedOuterSetup<E>>,
 ) -> Result<SetupSumcheckReplay<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -125,7 +124,7 @@ where
 {
     let singleton;
     let unit_coefficient = [E::one()];
-    let (statement, coefficients, claim) = if let FoldSetup::Offloaded(outer) = fold_setup {
+    let (statement, coefficients, claim) = if let Some(outer) = offloaded {
         (&outer.statement, outer.coefficients.as_slice(), outer.claim)
     } else {
         let setup_coefficient_bits = rs

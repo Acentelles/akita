@@ -104,7 +104,11 @@ where
     ) -> Result<(PendingEof, R), AkitaError> {
         let result = (|| {
             if let SetupPolicy::Check(Some(accumulator)) = setup_policy {
-                if !accumulator.pending.is_empty() || accumulator.advice.is_some() {
+                if !accumulator.pending.is_empty()
+                    || accumulator.advice.is_some()
+                    || accumulator.has_stage2_weight_advice()
+                    || !accumulator.pending_stage2_weights.is_empty()
+                {
                     return Err(AkitaError::InvalidInput(
                         "checked setup accumulator cannot contain pending claims or advice".into(),
                     ));
