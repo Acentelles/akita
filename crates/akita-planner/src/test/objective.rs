@@ -331,3 +331,44 @@ fn exact_numeric_tie_selects_the_smaller_root_output_witness() {
         assert!(std::ptr::eq(selected, &smaller_output));
     }
 }
+
+#[test]
+fn prover_work_first_prefers_lower_prover_work_over_smaller_first_direct_setup() {
+    let mut policy = akita_config::policy_of::<akita_config::proof_optimized::fp128::Dense>(
+        akita_params::ChunkedWitnessCfg::default_non_chunked(),
+    );
+    policy.selection_policy = crate::SelectionPolicyId::MinProverWorkThenExactProofV1;
+
+    let mut small_setup_high_work = complete_candidate(100, 64, 1_000);
+    small_setup_high_work.first_direct_setup_field_len = NonZeroUsize::new(8);
+    small_setup_high_work.cost =
+        super::super::ProofCost::with_prover_work(100, 0, 0, 1_000, 50_000_000).unwrap();
+
+    let mut larger_setup_low_work = complete_candidate(110, 256, 1_000);
+    larger_setup_low_work.first_direct_setup_field_len = NonZeroUsize::new(64);
+    larger_setup_low_work.cost =
+        super::super::ProofCost::with_prover_work(110, 0, 0, 1_000, 10_000_000).unwrap();
+
+    for candidates in [
+        [&small_setup_high_work, &larger_setup_low_work],
+        [&larger_setup_low_work, &small_setup_high_work],
+    ] {
+        let selected = select_complete_candidate(&policy, candidates, None)
+            .expect("prover-work candidate selection")
+            .expect("selected prover-work candidate");
+        assert!(std::ptr::eq(selected, &larger_setup_low_work));
+    }
+
+    // Proof bytes still bound the objective when prover work is close.
+    let mut huge_proof_slightly_less_work = complete_candidate(100_000, 64, 1_000);
+    huge_proof_slightly_less_work.cost =
+        super::super::ProofCost::with_prover_work(100_000, 0, 0, 1_000, 9_000_000).unwrap();
+    let selected = select_complete_candidate(
+        &policy,
+        [&larger_setup_low_work, &huge_proof_slightly_less_work],
+        None,
+    )
+    .expect("prover-work bounded proof selection")
+    .expect("selected candidate");
+    assert!(std::ptr::eq(selected, &larger_setup_low_work));
+}

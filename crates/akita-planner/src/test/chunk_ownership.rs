@@ -726,11 +726,25 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
             aligned_lengths.len() > 1,
             "producer padding must depend on consumer width"
         );
-        let pruned = prune::level_candidates(&domain.opening_layout, true, candidates).unwrap();
+        let pruned = prune::level_candidates(
+            policy.selection_policy,
+            state.level,
+            &domain.opening_layout,
+            true,
+            candidates,
+        )
+        .unwrap();
         assert_eq!(widths(&pruned), expected_widths);
         let mut reversed = generate();
         reversed.reverse();
-        let reversed = prune::level_candidates(&domain.opening_layout, true, reversed).unwrap();
+        let reversed = prune::level_candidates(
+            policy.selection_policy,
+            state.level,
+            &domain.opening_layout,
+            true,
+            reversed,
+        )
+        .unwrap();
         let descriptors = |candidates: &[PlannedFoldCandidate]| {
             candidates
                 .iter()

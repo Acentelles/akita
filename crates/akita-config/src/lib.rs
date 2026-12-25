@@ -56,6 +56,9 @@ macro_rules! impl_catalog_family {
             fn recursive_setup_planning() -> bool {
                 <$base as $crate::CommitmentConfig>::recursive_setup_planning()
             }
+            fn selection_policy() -> akita_schedules::SelectionPolicyId {
+                <$base as $crate::CommitmentConfig>::selection_policy()
+            }
             fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
                 <$base as $crate::CommitmentConfig>::selective_l2_response_model()
             }
@@ -707,6 +710,62 @@ mod tests {
         assert!(error
             .to_string()
             .contains("does not match concrete field tower degree 4"));
+    }
+
+    #[derive(Clone)]
+    struct ProverWorkSelectionConfig;
+
+    impl CommitmentConfig for ProverWorkSelectionConfig {
+        type Field = Base;
+        type ExtField = BaseExt;
+
+        fn schedule_family_name() -> &'static str {
+            "test_prover_work_selection"
+        }
+
+        const RING_DIMENSION_SCHEDULE: RingDimensionSchedule =
+            SingleExtensionConfig::RING_DIMENSION_SCHEDULE;
+
+        fn decomposition() -> DecompositionParams {
+            SingleExtensionConfig::decomposition()
+        }
+
+        fn ring_challenge_config(d: usize) -> Result<FoldChallengeDistribution, AkitaError> {
+            SingleExtensionConfig::ring_challenge_config(d)
+        }
+
+        fn sis_modulus_profile() -> SisModulusProfileId {
+            SingleExtensionConfig::sis_modulus_profile()
+        }
+
+        fn opening_basis_range() -> (u32, u32) {
+            SingleExtensionConfig::opening_basis_range()
+        }
+
+        fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
+            SingleExtensionConfig::committed_source_class()
+        }
+
+        fn selection_policy() -> akita_schedules::SelectionPolicyId {
+            akita_schedules::SelectionPolicyId::MinProverWorkThenExactProofV1
+        }
+    }
+
+    #[test]
+    fn config_selection_policy_selects_prover_work_policy_and_distinct_digest() {
+        let chunking = akita_params::ChunkedWitnessCfg::default_non_chunked();
+        validate_config_policy::<ProverWorkSelectionConfig>(chunking)
+            .expect("prover-work selection policy must validate for direct-only config");
+        let default_policy = policy_of::<SingleExtensionConfig>(chunking);
+        let prover_work_policy = policy_of::<ProverWorkSelectionConfig>(chunking);
+        assert_eq!(
+            prover_work_policy.selection_policy,
+            akita_schedules::SelectionPolicyId::MinProverWorkThenExactProofV1
+        );
+        assert_ne!(
+            akita_schedules::policy_digest(&default_policy),
+            akita_schedules::policy_digest(&prover_work_policy),
+        );
     }
 }
 

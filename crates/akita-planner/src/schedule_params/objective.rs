@@ -30,6 +30,11 @@ pub(crate) enum CompleteObjectiveBound {
         proof_bytes: usize,
         first_direct_output_witness_len: usize,
     },
+    ProverWorkFirst {
+        prover_work_score: u128,
+        proof_bytes: usize,
+        setup_field_elements: usize,
+    },
 }
 
 impl CompleteObjectiveBound {
@@ -38,6 +43,7 @@ impl CompleteObjectiveBound {
         first_direct_setup_capacity: usize,
         first_direct_output_witness_len: usize,
         exact_score: u128,
+        prover_work_score: u128,
         proof_bytes: usize,
         setup_field_elements: usize,
     ) -> Self {
@@ -59,6 +65,11 @@ impl CompleteObjectiveBound {
                     first_direct_output_witness_len,
                 }
             }
+            SelectionPolicyId::MinProverWorkThenExactProofV1 => Self::ProverWorkFirst {
+                prover_work_score,
+                proof_bytes,
+                setup_field_elements,
+            },
         }
     }
 
@@ -68,6 +79,7 @@ impl CompleteObjectiveBound {
             metrics.first_direct_setup_capacity.field_elements(),
             metrics.first_direct_output_witness_len,
             metrics.cost.exact_score(),
+            metrics.cost.prover_work_score(),
             metrics.proof_bytes(),
             metrics.setup_field_elements,
         )
@@ -113,6 +125,18 @@ impl CompleteObjectiveBound {
                     incumbent.proof_bytes(),
                     incumbent.first_direct_output_witness_len,
                 )
+            }
+            Self::ProverWorkFirst {
+                prover_work_score,
+                proof_bytes,
+                setup_field_elements,
+            } => {
+                (prover_work_score, proof_bytes, setup_field_elements)
+                    > (
+                        incumbent.cost.prover_work_score(),
+                        incumbent.proof_bytes(),
+                        incumbent.setup_field_elements,
+                    )
             }
         }
     }
@@ -160,6 +184,14 @@ impl CompleteObjectiveBound {
                         incumbent.first_direct_output_witness_len,
                     )
             }
+            Self::ProverWorkFirst {
+                prover_work_score,
+                proof_bytes,
+                ..
+            } => {
+                (prover_work_score, proof_bytes)
+                    > (incumbent.cost.prover_work_score(), incumbent.proof_bytes())
+            }
         }
     }
 
@@ -191,6 +223,14 @@ impl CompleteObjectiveBound {
                     && (exact_score, proof_bytes)
                         > (incumbent.cost.exact_score(), incumbent.proof_bytes())
             }
+            Self::ProverWorkFirst {
+                prover_work_score,
+                proof_bytes,
+                ..
+            } => {
+                (prover_work_score, proof_bytes)
+                    > (incumbent.cost.prover_work_score(), incumbent.proof_bytes())
+            }
         }
     }
 
@@ -203,7 +243,7 @@ impl CompleteObjectiveBound {
                 setup_envelope_capacity
                     > akita_params::padded_setup_prefix_len(incumbent.setup_field_elements)
             }
-            Self::SetupFirst { .. } => false,
+            Self::SetupFirst { .. } | Self::ProverWorkFirst { .. } => false,
         }
     }
 }
@@ -234,9 +274,11 @@ pub(crate) fn complete_schedule_score(
     }
     Ok(CompleteScheduleScore {
         objective: CompleteObjectiveBound::for_candidate(policy, metrics),
-        legacy_root_output_witness_len: (policy.selection_policy
-            != SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6)
-            .then_some(root_output_witness_len),
+        legacy_root_output_witness_len: matches!(
+            policy.selection_policy,
+            SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5
+        )
+        .then_some(root_output_witness_len),
         descriptor,
     })
 }

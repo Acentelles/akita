@@ -182,10 +182,29 @@ mod tests {
             SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6.tag(),
             15
         );
+        assert_eq!(SelectionPolicyId::MinProverWorkThenExactProofV1.tag(), 16);
         assert!(!(1..=13)
             .contains(&SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5.tag()));
         assert!(!(1..=13).contains(
             &SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6.tag()
         ));
+        assert!(!(1..=15).contains(&SelectionPolicyId::MinProverWorkThenExactProofV1.tag()));
+
+        let v5 = policy_digest(&PlannerPolicy {
+            selection_policy: SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5,
+            ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
+        });
+        let v6 = policy_digest(&PlannerPolicy {
+            selection_policy:
+                SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6,
+            recursive_setup_planning: true,
+            ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
+        });
+        let prover_work = policy_digest(&PlannerPolicy {
+            selection_policy: SelectionPolicyId::MinProverWorkThenExactProofV1,
+            ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
+        });
+        assert_ne!(v5, prover_work);
+        assert_ne!(v6, prover_work);
     }
 }

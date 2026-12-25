@@ -234,17 +234,39 @@ pub(super) struct ParentAdmissionClass {
 }
 
 impl ParentAdmissionClass {
-    pub(super) fn for_candidate(candidate: &ScheduleCandidate) -> Self {
-        Self {
-            fold_depth: candidate.folds.len().min(2) as u8,
-            first_direct_setup_capacity: candidate.metrics().first_direct_setup_capacity,
+    pub(super) fn for_candidate(
+        selection_policy: crate::SelectionPolicyId,
+        candidate: &ScheduleCandidate,
+    ) -> Self {
+        if selection_policy == crate::SelectionPolicyId::MinProverWorkThenExactProofV1 {
+            Self {
+                fold_depth: candidate.folds.len().min(1) as u8,
+                first_direct_setup_capacity:
+                    crate::schedule_params::SetupPrefixCapacity::for_natural_len(1),
+            }
+        } else {
+            Self {
+                fold_depth: candidate.folds.len().min(2) as u8,
+                first_direct_setup_capacity: candidate.metrics().first_direct_setup_capacity,
+            }
         }
     }
 
-    fn for_pending(candidate: &PendingScheduleCandidate) -> Self {
-        Self {
-            fold_depth: (candidate.suffix_folds.len() + 1).min(2) as u8,
-            first_direct_setup_capacity: candidate.metrics().first_direct_setup_capacity,
+    fn for_pending(
+        selection_policy: crate::SelectionPolicyId,
+        candidate: &PendingScheduleCandidate,
+    ) -> Self {
+        if selection_policy == crate::SelectionPolicyId::MinProverWorkThenExactProofV1 {
+            Self {
+                fold_depth: (candidate.suffix_folds.len() + 1).min(1) as u8,
+                first_direct_setup_capacity:
+                    crate::schedule_params::SetupPrefixCapacity::for_natural_len(1),
+            }
+        } else {
+            Self {
+                fold_depth: (candidate.suffix_folds.len() + 1).min(2) as u8,
+                first_direct_setup_capacity: candidate.metrics().first_direct_setup_capacity,
+            }
         }
     }
 
@@ -382,7 +404,7 @@ impl ProjectedFrontier {
         candidate: ScheduleCandidate,
         projections: &[Projection],
     ) -> Result<(), AkitaError> {
-        let admission = ParentAdmissionClass::for_candidate(&candidate);
+        let admission = ParentAdmissionClass::for_candidate(policy.selection_policy, &candidate);
         let metrics = candidate.metrics();
         let retained_projections = self.retained_primary_projections(
             policy,
@@ -485,7 +507,7 @@ impl ProjectedFrontier {
         pending: PendingScheduleCandidate,
         projections: &[Projection],
     ) -> Result<(), AkitaError> {
-        let admission = ParentAdmissionClass::for_pending(&pending);
+        let admission = ParentAdmissionClass::for_pending(policy.selection_policy, &pending);
         let metrics = pending.metrics();
         let mut retained_projections =
             self.retained_primary_projections(policy, parent_cost, metrics, admission, projections);
@@ -630,22 +652,33 @@ fn setup_primary_strictly_dominates(
     if !left_admission.admits_every_parent_of(right_admission) {
         return false;
     }
-    if matches!(
-        selection_policy,
-        crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
-    ) {
-        return left_score.setup_field_elements <= right_score.setup_field_elements
-            && (left_score.first_direct_setup_capacity < right_score.first_direct_setup_capacity
+    match selection_policy {
+        crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6 => {
+            left_score.setup_field_elements <= right_score.setup_field_elements
+                && (left_score.first_direct_setup_capacity < right_score.first_direct_setup_capacity
+                    || (left_score.first_direct_setup_capacity
+                        == right_score.first_direct_setup_capacity
+                        && (left_score
+                            .cost
+                            .strictly_better_for(selection_policy, right_score.cost)
+                            || (left_score
+                                .cost
+                                .never_worse_for(selection_policy, right_score.cost)
+                                && left_score.first_direct_output_witness_len
+                                    < right_score.first_direct_output_witness_len))))
+        }
+        crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5 => {
+            left_score.first_direct_setup_capacity < right_score.first_direct_setup_capacity
                 || (left_score.first_direct_setup_capacity
                     == right_score.first_direct_setup_capacity
-                    && (left_score.cost.strictly_better(right_score.cost)
-                        || (left_score.cost.never_worse(right_score.cost)
-                            && left_score.first_direct_output_witness_len
-                                < right_score.first_direct_output_witness_len))));
+                    && left_score
+                        .cost
+                        .strictly_better_for(selection_policy, right_score.cost))
+        }
+        crate::SelectionPolicyId::MinProverWorkThenExactProofV1 => left_score
+            .cost
+            .strictly_better_for(selection_policy, right_score.cost),
     }
-    left_score.first_direct_setup_capacity < right_score.first_direct_setup_capacity
-        || (left_score.first_direct_setup_capacity == right_score.first_direct_setup_capacity
-            && left_score.cost.strictly_better(right_score.cost))
 }
 
 #[derive(Clone, Copy)]
@@ -664,7 +697,14 @@ fn setup_projection_dominates(
     if !left.admission.admits_every_parent_of(right.admission) {
         return false;
     }
-    let cost_never_worse = left.score.cost.never_worse(right.score.cost);
+    let cost_strictly_better = left
+        .score
+        .cost
+        .strictly_better_for(selection_policy, right.score.cost);
+    let cost_never_worse = left
+        .score
+        .cost
+        .never_worse_for(selection_policy, right.score.cost);
     let equal_output_is_canonical = cost_never_worse
         && left.score.first_direct_output_witness_len
             == right.score.first_direct_output_witness_len
@@ -672,25 +712,33 @@ fn setup_projection_dominates(
         && left.descriptor <= right.descriptor;
     let equal_later_coordinates_are_canonical =
         cost_never_worse && left.context == right.context && left.descriptor <= right.descriptor;
-    if matches!(
-        selection_policy,
-        crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
-    ) {
-        return left.score.setup_field_elements <= right.score.setup_field_elements
-            && (left.score.first_direct_setup_capacity < right.score.first_direct_setup_capacity
+    match selection_policy {
+        crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6 => {
+            left.score.setup_field_elements <= right.score.setup_field_elements
+                && (left.score.first_direct_setup_capacity < right.score.first_direct_setup_capacity
+                    || (left.score.first_direct_setup_capacity
+                        == right.score.first_direct_setup_capacity
+                        && (cost_strictly_better
+                            || (cost_never_worse
+                                && left.score.first_direct_output_witness_len
+                                    < right.score.first_direct_output_witness_len)
+                            || equal_output_is_canonical)))
+        }
+        crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5 => {
+            left.score.first_direct_setup_capacity < right.score.first_direct_setup_capacity
                 || (left.score.first_direct_setup_capacity
                     == right.score.first_direct_setup_capacity
-                    && (left.score.cost.strictly_better(right.score.cost)
-                        || (cost_never_worse
-                            && left.score.first_direct_output_witness_len
-                                < right.score.first_direct_output_witness_len)
-                        || equal_output_is_canonical)));
-    }
-    left.score.first_direct_setup_capacity < right.score.first_direct_setup_capacity
-        || (left.score.first_direct_setup_capacity == right.score.first_direct_setup_capacity
-            && (left.score.cost.strictly_better(right.score.cost)
+                    && (cost_strictly_better
+                        || (equal_later_coordinates_are_canonical
+                            && left.score.setup_field_elements
+                                <= right.score.setup_field_elements)))
+        }
+        crate::SelectionPolicyId::MinProverWorkThenExactProofV1 => {
+            cost_strictly_better
                 || (equal_later_coordinates_are_canonical
-                    && left.score.setup_field_elements <= right.score.setup_field_elements)))
+                    && left.score.setup_field_elements <= right.score.setup_field_elements)
+        }
+    }
 }
 
 fn payload_dominates_for_policy(
@@ -725,7 +773,9 @@ fn payload_primary_strictly_dominates(
     right_admission: ParentAdmissionClass,
 ) -> bool {
     left_admission.admits_every_parent_of(right_admission)
-        && left_score.cost.strictly_better(right_score.cost)
+        && left_score
+            .cost
+            .strictly_better_for(selection_policy, right_score.cost)
         && (selection_policy
             != crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
             || left_score.setup_field_elements <= right_score.setup_field_elements)
@@ -740,8 +790,14 @@ fn payload_projection_dominates(
         && (selection_policy
             != crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
             || left.score.setup_field_elements <= right.score.setup_field_elements)
-        && (left.score.cost.strictly_better(right.score.cost)
-            || (left.score.cost.never_worse(right.score.cost)
+        && (left
+            .score
+            .cost
+            .strictly_better_for(selection_policy, right.score.cost)
+            || (left
+                .score
+                .cost
+                .never_worse_for(selection_policy, right.score.cost)
                 && left.score.setup_field_elements <= right.score.setup_field_elements
                 && left.context == right.context
                 && left.descriptor <= right.descriptor))

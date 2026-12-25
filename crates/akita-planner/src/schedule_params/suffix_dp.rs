@@ -497,11 +497,13 @@ fn child_choice(
     edge_grinding_cost: akita_params::TranscriptGrindingCost,
     suffix: &ScheduleCandidate,
 ) -> Result<Option<PendingScheduleCandidate>, AkitaError> {
-    if !frontier::ParentAdmissionClass::for_candidate(suffix).is_admitted_by(
-        edge.require_child_fold,
-        edge.offloaded,
-        edge.natural_setup_field_len,
-    ) {
+    if !frontier::ParentAdmissionClass::for_candidate(edge.policy.selection_policy, suffix)
+        .is_admitted_by(
+            edge.require_child_fold,
+            edge.offloaded,
+            edge.natural_setup_field_len,
+        )
+    {
         return Ok(None);
     }
 
@@ -569,12 +571,25 @@ fn child_choice(
     let work_elements = output_witness_len
         .checked_add(direct_scan_elements)
         .ok_or_else(|| AkitaError::InvalidSetup("edge work overflow".into()))?;
-    let cost = suffix.cost.checked_prepend(
+    let prover_work_elements = if edge.policy.selection_policy
+        == crate::SelectionPolicyId::MinProverWorkThenExactProofV1
+    {
+        super::nonterminal_prover_work_elements(
+            edge.level as usize,
+            edge.candidate_params.as_ref(),
+            output_witness_len,
+            edge.natural_setup_field_len,
+        )?
+    } else {
+        0
+    };
+    let cost = suffix.cost.checked_prepend_with_prover_work(
         edge_payload_bytes,
         edge_grinding_cost.nonce_max_bytes,
         edge_grinding_cost.total_nonce_bits,
         edge_grinding_cost.expanded_query_count,
         work_elements,
+        prover_work_elements,
     )?;
     Ok(Some(PendingScheduleCandidate {
         first_direct_setup_field_len,
@@ -589,6 +604,7 @@ fn child_choice(
 
 fn direct_edge_lower_bound(
     policy: &PlannerPolicy,
+    level: usize,
     params: &CommittedGroupParams,
     opening_layout: &OpeningClaimsLayout,
     output_witness_len: usize,
@@ -611,12 +627,47 @@ fn direct_edge_lower_bound(
         None,
     )?
     .encoded_len()?;
-    let lower_bound_cost = ProofCost::new(proof_bytes, 0, 0, output_witness_len as u128)?;
+    let prover_work = if policy.selection_policy
+        == crate::SelectionPolicyId::MinProverWorkThenExactProofV1
+    {
+        let edge_work = super::nonterminal_prover_work_elements(
+            level,
+            params,
+            output_witness_len,
+            natural_setup_field_len,
+        )?;
+        // Any valid suffix starting with `output_witness_len` (whether
+        // recursive or terminal) must at least commit those elements through
+        // an inner matrix A (rank >= 1 -> 4 * W pointwise + (min_log_d / 2) * W NTT)
+        // and fold them (4 * W), giving a conservative lower bound of
+        // (8 + min_log_d / 2) * W.
+        let min_half_log_d = (policy
+            .ring_dimension_schedule
+            .potential_a_dimensions
+            .iter()
+            .copied()
+            .min()
+            .unwrap_or(1)
+            .trailing_zeros()
+            / 2) as u128;
+        let min_suffix_work = (output_witness_len as u128).saturating_mul(8 + min_half_log_d);
+        edge_work.saturating_add(min_suffix_work)
+    } else {
+        0
+    };
+    let lower_bound_cost = ProofCost::with_prover_work(
+        proof_bytes,
+        0,
+        0,
+        output_witness_len as u128,
+        prover_work,
+    )?;
     Ok(CompleteObjectiveBound::for_direct_edge(
         policy,
         SetupPrefixCapacity::for_natural_len(natural_setup_field_len).field_elements(),
         output_witness_len,
         lower_bound_cost.exact_score(),
+        lower_bound_cost.prover_work_score(),
         proof_bytes,
         level_setup_field_elements(params)?,
     ))
@@ -669,6 +720,7 @@ fn direct_edge_bound_is_strictly_worse(
 
 fn candidate_traversal(
     policy: &PlannerPolicy,
+    level: usize,
     guide_scope: Option<GuideScope>,
     opening_layout: &OpeningClaimsLayout,
     candidates: Vec<PlannedFoldCandidate>,
@@ -682,6 +734,7 @@ fn candidate_traversal(
             let natural_len = active_setup_field_len(&candidate.params, opening_layout)?;
             let lower_bound = direct_edge_lower_bound(
                 policy,
+                level,
                 &candidate.params,
                 opening_layout,
                 candidate.next_witness_len,
@@ -794,12 +847,19 @@ fn price_terminal_candidate(
         .checked_add(suffix_cost)
         .ok_or_else(|| AkitaError::InvalidSetup("terminal proof size overflow".to_string()))?;
     direct_step.estimated_direct_payload_bytes = level_proof_size;
+    let terminal_prover_work = if policy.selection_policy
+        == crate::SelectionPolicyId::MinProverWorkThenExactProofV1
+    {
+        super::terminal_prover_work_elements(&direct_step.params)?
+    } else {
+        0
+    };
     let candidate = ScheduleCandidate {
         first_direct_setup_field_len: Some(NonZeroUsize::new(natural_len).ok_or_else(|| {
             AkitaError::InvalidSetup("direct setup field length must be nonzero".into())
         })?),
         first_direct_output_witness_len: 0,
-        cost: ProofCost::new(total, 0, 0, 0)?,
+        cost: ProofCost::with_prover_work(total, 0, 0, 0, terminal_prover_work)?,
         setup_field_elements: terminal_setup_field_elements(&direct_step.params)?,
         folds: super::CandidateFoldChain::default(),
         terminal: Arc::new(direct_step),

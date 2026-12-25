@@ -138,6 +138,9 @@ pub enum SelectionPolicyId {
     /// Pick power-of-two setup-envelope capacity, first direct setup, exact
     /// additive cost, proof bytes, first direct output witness, then descriptor.
     MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6,
+    /// Pick prover-work-weighted additive cost (with bounded proof-byte weight),
+    /// proof bytes, total setup, then descriptor. Direct-only schedules.
+    MinProverWorkThenExactProofV1,
 }
 
 impl SelectionPolicyId {
@@ -150,11 +153,23 @@ impl SelectionPolicyId {
         }
     }
 
+    /// Whether this selection policy is valid for the given schedule mode.
+    pub const fn admits_recursive_setup_planning(self, recursive_setup_planning: bool) -> bool {
+        match self {
+            Self::MinFirstDirectSetupThenExactProofAndWorkV5
+            | Self::MinProverWorkThenExactProofV1 => !recursive_setup_planning,
+            Self::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6 => {
+                recursive_setup_planning
+            }
+        }
+    }
+
     /// Stable identity tag.
     pub const fn tag(self) -> u32 {
         match self {
             Self::MinFirstDirectSetupThenExactProofAndWorkV5 => 14,
             Self::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6 => 15,
+            Self::MinProverWorkThenExactProofV1 => 16,
             // Tags 1 and 2 belong to the descriptor-only predecessors. Tag 3
             // belonged to the retired setup-envelope-first policy. Tags 4--6
             // selected proof bytes; tags 7--9 used rounded work cost,
@@ -173,6 +188,7 @@ impl SelectionPolicyId {
             Self::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6 => {
                 "MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6"
             }
+            Self::MinProverWorkThenExactProofV1 => "MinProverWorkThenExactProofV1",
         }
     }
 }
@@ -387,8 +403,10 @@ pub fn validate_policy(policy: &PlannerPolicy) -> Result<(), AkitaError> {
         )));
     }
     validate_ring_dimension_schedule(policy)?;
-    let expected_selection_policy = SelectionPolicyId::for_policy(policy.recursive_setup_planning);
-    if policy.selection_policy != expected_selection_policy {
+    if !policy
+        .selection_policy
+        .admits_recursive_setup_planning(policy.recursive_setup_planning)
+    {
         return Err(AkitaError::InvalidSetup(
             "schedule selection policy disagrees with the schedule mode".to_string(),
         ));
@@ -1128,6 +1146,24 @@ mod tests {
                 Err(AkitaError::InvalidSetup(_))
             ));
         }
+
+        let mut prover_work_policy = PlannerPolicy {
+            recursive_setup_planning: false,
+            selection_policy: SelectionPolicyId::MinProverWorkThenExactProofV1,
+            ..adaptive_policy()
+        };
+        assert_eq!(prover_work_policy.selection_policy.tag(), 16);
+        assert_eq!(
+            prover_work_policy.selection_policy.name(),
+            "MinProverWorkThenExactProofV1"
+        );
+        validate_policy(&prover_work_policy)
+            .expect("prover-work policy is admitted for direct-only planning");
+        prover_work_policy.recursive_setup_planning = true;
+        assert!(matches!(
+            validate_policy(&prover_work_policy),
+            Err(AkitaError::InvalidSetup(_))
+        ));
     }
 
     #[test]

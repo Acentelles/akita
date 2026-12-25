@@ -486,3 +486,56 @@ fn recursive_bound_requires_dominance_in_both_parent_projections() {
         [(admission(2, 8), metrics(8, 10))],
     ));
 }
+
+#[test]
+fn prover_work_first_frontier_ranks_by_prover_work_without_setup_capacity_prefix() {
+    const PROVER_WORK_FIRST: crate::SelectionPolicyId =
+        crate::SelectionPolicyId::MinProverWorkThenExactProofV1;
+    let context = context(2, 7);
+    let compatible = admission(1, 1);
+
+    let low_work_larger_setup = SetupScore {
+        first_direct_setup_capacity: SetupPrefixCapacity::for_natural_len(64),
+        first_direct_output_witness_len: 0,
+        cost: ProofCost::with_prover_work(120, 0, 0, 0, 1_000_000).unwrap(),
+        setup_field_elements: 256,
+    };
+    let high_work_smaller_setup = SetupScore {
+        first_direct_setup_capacity: SetupPrefixCapacity::for_natural_len(8),
+        first_direct_output_witness_len: 0,
+        cost: ProofCost::with_prover_work(100, 0, 0, 0, 50_000_000).unwrap(),
+        setup_field_elements: 64,
+    };
+
+    assert!(setup_primary_strictly_dominates(
+        PROVER_WORK_FIRST,
+        low_work_larger_setup,
+        compatible,
+        high_work_smaller_setup,
+        compatible,
+    ));
+    assert!(setup_projection_dominates(
+        PROVER_WORK_FIRST,
+        order(low_work_larger_setup, &[9], &context, compatible),
+        order(high_work_smaller_setup, &[1], &context, compatible),
+    ));
+    assert!(!setup_projection_dominates(
+        PROVER_WORK_FIRST,
+        order(high_work_smaller_setup, &[1], &context, compatible),
+        order(low_work_larger_setup, &[9], &context, compatible),
+    ));
+
+    let payload_low = PayloadScore {
+        cost: ProofCost::with_prover_work(120, 0, 0, 0, 1_000_000).unwrap(),
+        setup_field_elements: 256,
+    };
+    let payload_high = PayloadScore {
+        cost: ProofCost::with_prover_work(100, 0, 0, 0, 50_000_000).unwrap(),
+        setup_field_elements: 64,
+    };
+    assert!(payload_projection_dominates(
+        PROVER_WORK_FIRST,
+        order(payload_low, &[9], &context, compatible),
+        order(payload_high, &[1], &context, compatible),
+    ));
+}

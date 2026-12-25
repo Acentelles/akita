@@ -328,11 +328,18 @@ pub(super) fn process_candidate_batch(
     let candidates_with_source = attach_source_moments(ctx, state, is_root_level, folds)?;
     // Complete-root candidates are traversed in exact lower-bound order.
     // Recursive states do not have that global admission rule and retain
-    // local Pareto pruning.
-    let candidates = if is_root_level || matches!(query_search, QuerySearch::Restricted(_)) {
+    // local Pareto pruning. Under `MinProverWorkThenExactProofV1`, root
+    // candidates are also locally Pareto-pruned before suffix search so
+    // dominated (inner_lb, slice) combinations do not duplicate DP work.
+    let candidates = if (is_root_level
+        && ctx.policy.selection_policy != crate::SelectionPolicyId::MinProverWorkThenExactProofV1)
+        || matches!(query_search, QuerySearch::Restricted(_))
+    {
         candidates_with_source
     } else {
         prune::level_candidates(
+            ctx.policy.selection_policy,
+            state.level,
             opening_layout,
             state.input_chunks.is_some(),
             candidates_with_source,
@@ -349,7 +356,8 @@ pub(super) fn process_candidate_batch(
     }
     let incoming_setup_prefix = state.topology.incoming_setup_prefix();
     let guide_scope = GuideScope::for_state(is_root_level, incoming_setup_prefix);
-    let traversal = candidate_traversal(ctx.policy, guide_scope, opening_layout, candidates)?;
+    let traversal =
+        candidate_traversal(ctx.policy, state.level, guide_scope, opening_layout, candidates)?;
     for (guide, candidate) in traversal {
         let opening_layout = candidate
             .params
@@ -435,21 +443,48 @@ pub(crate) fn derive_selected_suffix_schedule(
     let mut frontiers = StateFrontiers::new();
     for open_log_basis in candidate_domain.opening_basis_range.clone() {
         if root_level_key.is_some() {
-            candidate_domain.visit_root_batches(ctx, open_log_basis, |generated| {
-                process_candidate_batch(
-                    ctx,
-                    memo,
-                    state,
-                    depth,
-                    open_log_basis,
-                    opening_layout,
-                    true,
-                    candidate_domain.require_child_fold,
-                    generated,
-                    &mut frontiers,
-                    &query_search,
-                )
-            })?;
+            if policy.selection_policy == crate::SelectionPolicyId::MinProverWorkThenExactProofV1 {
+                let mut combined = candidates::GeneratedCandidates {
+                    terminal: Vec::new(),
+                    folds: Vec::new(),
+                };
+                candidate_domain.visit_root_batches(ctx, open_log_basis, |generated| {
+                    combined.terminal.extend(generated.terminal);
+                    combined.folds.extend(generated.folds);
+                    Ok(())
+                })?;
+                if !combined.terminal.is_empty() || !combined.folds.is_empty() {
+                    process_candidate_batch(
+                        ctx,
+                        memo,
+                        state,
+                        depth,
+                        open_log_basis,
+                        opening_layout,
+                        true,
+                        candidate_domain.require_child_fold,
+                        combined,
+                        &mut frontiers,
+                        &query_search,
+                    )?;
+                }
+            } else {
+                candidate_domain.visit_root_batches(ctx, open_log_basis, |generated| {
+                    process_candidate_batch(
+                        ctx,
+                        memo,
+                        state,
+                        depth,
+                        open_log_basis,
+                        opening_layout,
+                        true,
+                        candidate_domain.require_child_fold,
+                        generated,
+                        &mut frontiers,
+                        &query_search,
+                    )
+                })?;
+            }
         } else {
             let generated = candidate_domain.generate_recursive_for_opening_basis(
                 ctx,

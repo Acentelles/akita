@@ -18,22 +18,22 @@ use akita_config::{
     policy_of, proof_optimized::fp128, proof_optimized::fp64, validate_config_policy,
     CommitmentConfig, TrustedScheduleCatalog, ValidatedScheduleCatalog,
 };
-use akita_cpu_backend::{CpuBackend, GroupContext, OneHotPoly};
+use akita_cpu_backend::{CpuBackend, DensePoly, GroupContext, OneHotPoly};
 use akita_error::AkitaError;
 use akita_params::{
     BasisMode, CommittedGroupBatchProfile, GroupCommitPhaseParams, InnerCommitSecurityRoute,
-    PolynomialGroupLayout, ScheduleLookupKey, SisModulusProfileId,
+    PolynomialGroupLayout, PrecommittedGroupProfiles, ScheduleLookupKey, SisModulusProfileId,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_prover::SelectedProverOpeningData;
-use akita_schedules::SelectiveL2ResponseModelId;
+use akita_schedules::{SelectionPolicyId, SelectiveL2ResponseModelId};
 use akita_types::setup_claims::SetupPolynomialId;
 use akita_types::{GroupBatchStatement, OpeningClaims, PolynomialGroupClaims};
 use akita_verifier::{
     decide_stage2_weight_obligations, RecordedStage2WeightAdvice, SetupClaimAccumulator,
     SetupPolicy,
 };
-use jolt_field::{ExtField, Field, Fp128, One, Ring};
+use jolt_field::{ExtField, Field, Fp128, One, Ring, Zero};
 
 /// Lattice Jolt's native 128-bit prime: `p = 2^128 - 0x6A23801F`.
 type Prime128Offset6A23801F = Fp128<340_282_366_920_938_463_463_374_607_429_987_500_001>;
@@ -479,6 +479,10 @@ macro_rules! run_suite {
 #[test]
 fn q128_offset6a23801f_profile_binding() {
     validate_config_policy::<TrackA1AFp128OneHotS2>(CHUNKING).unwrap();
+    validate_config_policy::<TrackA1BBitTableProverWork>(CHUNKING).unwrap();
+    validate_config_policy::<TrackA1BDenseProverWork>(CHUNKING).unwrap();
+    validate_config_policy::<TrackA1ABitTableProverWork>(CHUNKING).unwrap();
+    validate_config_policy::<TrackA1ADenseProverWork>(CHUNKING).unwrap();
     let err = validate_config_policy::<TrackA1AMismatchedProfile>(CHUNKING).unwrap_err();
     assert!(
         err.to_string().contains("does not match field modulus"),
@@ -499,5 +503,728 @@ fn track_a_1a_fp128_6a23801f_s2_golomb_and_raw_i16_and_stage2_defer() {
     on_large_stack(|| {
         run_suite!(TrackA1AFp128OneHotS2, "1A_fp128_6a23801f_s2_golomb", false);
         run_suite!(TrackA1AFp128OneHotS2, "1A_fp128_6a23801f_s2_raw_i16", true);
+    });
+}
+
+// ============================================================================
+// Track A multi-group batched keys (BitTable U + Dense Z):
+// V5 (MinFirstDirectSetupThenExactProofAndWorkV5) vs
+// V1 (MinProverWorkThenExactProofV1, tag 16)
+// ============================================================================
+
+macro_rules! define_track_a_multigroup_pair {
+    (
+        $bit_cfg:ident,
+        $dense_cfg:ident,
+        $field:ty,
+        $ext_field:ty,
+        $sis_profile:expr,
+        $field_bits:expr,
+        $base_preset:ty,
+        $selection_policy:expr,
+        $bit_family:literal,
+        $dense_family:literal
+    ) => {
+        #[derive(Clone, Copy, Debug, Default)]
+        struct $bit_cfg;
+
+        impl CommitmentConfig for $bit_cfg {
+            type Field = $field;
+            type ExtField = $ext_field;
+
+            const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
+                <$base_preset as CommitmentConfig>::RING_DIMENSION_SCHEDULE;
+
+            fn decomposition() -> akita_params::DecompositionParams {
+                akita_params::DecompositionParams {
+                    log_basis: 3,
+                    log_commit_bound: 1,
+                    log_open_bound: Some($field_bits),
+                }
+            }
+            fn ring_challenge_config(
+                d: usize,
+            ) -> Result<akita_challenges::FoldChallengeDistribution, AkitaError> {
+                <$base_preset as CommitmentConfig>::ring_challenge_config(d)
+            }
+            fn sis_modulus_profile() -> SisModulusProfileId {
+                $sis_profile
+            }
+            fn selection_policy() -> SelectionPolicyId {
+                $selection_policy
+            }
+            fn selective_l2_response_model() -> SelectiveL2ResponseModelId {
+                SelectiveL2ResponseModelId::TypedProtocolMomentsDeterministicL1V1
+            }
+            fn opening_basis_range() -> (u32, u32) {
+                <$base_preset as CommitmentConfig>::opening_basis_range()
+            }
+            fn inner_basis_range() -> (u32, u32) {
+                <$base_preset as CommitmentConfig>::inner_basis_range()
+            }
+            fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
+                akita_params::sis::CommittedSourceClass::BalancedSignedDigit
+            }
+            fn schedule_family_name() -> &'static str {
+                $bit_family
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, Default)]
+        struct $dense_cfg;
+
+        impl CommitmentConfig for $dense_cfg {
+            type Field = $field;
+            type ExtField = $ext_field;
+
+            const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
+                <$base_preset as CommitmentConfig>::RING_DIMENSION_SCHEDULE;
+
+            fn decomposition() -> akita_params::DecompositionParams {
+                akita_params::DecompositionParams {
+                    log_basis: 3,
+                    log_commit_bound: $field_bits,
+                    log_open_bound: None,
+                }
+            }
+            fn ring_challenge_config(
+                d: usize,
+            ) -> Result<akita_challenges::FoldChallengeDistribution, AkitaError> {
+                <$base_preset as CommitmentConfig>::ring_challenge_config(d)
+            }
+            fn sis_modulus_profile() -> SisModulusProfileId {
+                $sis_profile
+            }
+            fn selection_policy() -> SelectionPolicyId {
+                $selection_policy
+            }
+            fn selective_l2_response_model() -> SelectiveL2ResponseModelId {
+                SelectiveL2ResponseModelId::TypedProtocolMomentsDeterministicL1V1
+            }
+            fn opening_basis_range() -> (u32, u32) {
+                <$base_preset as CommitmentConfig>::opening_basis_range()
+            }
+            fn inner_basis_range() -> (u32, u32) {
+                <$base_preset as CommitmentConfig>::inner_basis_range()
+            }
+            fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
+                akita_params::sis::CommittedSourceClass::BalancedSignedDigit
+            }
+            fn schedule_family_name() -> &'static str {
+                $dense_family
+            }
+        }
+    };
+}
+
+define_track_a_multigroup_pair!(
+    TrackA1BBitTableV5,
+    TrackA1BDenseV5,
+    fp64::Field,
+    fp64::ExtensionField,
+    SisModulusProfileId::Q64Offset59,
+    64,
+    fp64::Dense,
+    SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5,
+    "track_a_1b_bittable_s2_v5",
+    "track_a_1b_dense_s2_v5"
+);
+
+define_track_a_multigroup_pair!(
+    TrackA1BBitTableProverWork,
+    TrackA1BDenseProverWork,
+    fp64::Field,
+    fp64::ExtensionField,
+    SisModulusProfileId::Q64Offset59,
+    64,
+    fp64::Dense,
+    SelectionPolicyId::MinProverWorkThenExactProofV1,
+    "track_a_1b_bittable_s2_pw1",
+    "track_a_1b_dense_s2_pw1"
+);
+
+define_track_a_multigroup_pair!(
+    TrackA1ABitTableV5,
+    TrackA1ADenseV5,
+    Prime128Offset6A23801F,
+    Prime128Offset6A23801F,
+    SisModulusProfileId::Q128Offset6A23801F,
+    128,
+    fp128::Dense,
+    SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5,
+    "track_a_1a_bittable_s2_v5",
+    "track_a_1a_dense_s2_v5"
+);
+
+define_track_a_multigroup_pair!(
+    TrackA1ABitTableProverWork,
+    TrackA1ADenseProverWork,
+    Prime128Offset6A23801F,
+    Prime128Offset6A23801F,
+    SisModulusProfileId::Q128Offset6A23801F,
+    128,
+    fp128::Dense,
+    SelectionPolicyId::MinProverWorkThenExactProofV1,
+    "track_a_1a_bittable_s2_pw1",
+    "track_a_1a_dense_s2_pw1"
+);
+
+fn dense_opening_lagrange_base<F, E>(evals: &[F], point: &[E]) -> E
+where
+    F: Field,
+    E: ExtField<F> + Ring,
+{
+    const LEAF: usize = 1 << 12;
+    let mut scratch = vec![E::zero(); LEAF.min(evals.len())];
+    fn rec<F: Field, E: ExtField<F> + Ring>(evals: &[F], point: &[E], scratch: &mut [E]) -> E {
+        if evals.len() <= scratch.len() {
+            let mut len = evals.len();
+            for (dst, &src) in scratch[..len].iter_mut().zip(evals.iter()) {
+                *dst = E::from_base_fn(|c| if c == 0 { src } else { F::zero() });
+            }
+            for &coord in point {
+                let half = len / 2;
+                for j in 0..half {
+                    let low = scratch[2 * j];
+                    let high = scratch[2 * j + 1];
+                    scratch[j] = low + (high - low) * coord;
+                }
+                len = half;
+            }
+            return scratch[0];
+        }
+        let (&last, rest) = point.split_last().unwrap();
+        let half = evals.len() / 2;
+        let low = rec(&evals[..half], rest, scratch);
+        let high = rec(&evals[half..], rest, scratch);
+        low + (high - low) * last
+    }
+    rec(evals, point, &mut scratch)
+}
+
+fn format_schedule_levels(schedule: &akita_params::FoldSchedule) -> String {
+    let mut parts = Vec::new();
+    let r = &schedule.root;
+    let om = |p: &akita_params::CommittedGroupParams| match p.opening_method() {
+        akita_params::OpeningMethod::EvaluationTrace => "Tr",
+        akita_params::OpeningMethod::SubringCoefficientPacking { .. } => "Pk",
+    };
+    parts.push(format!(
+        "L0:D{}/{}/{}:{}(blk={},out={})",
+        r.params.d_a(),
+        r.params.role_dims().d_b(),
+        r.params.role_dims().d_d(),
+        om(&r.params),
+        r.params.blocks().live_blocks,
+        r.output_witness_len,
+    ));
+    for (idx, f) in schedule.recursive_folds.iter().enumerate() {
+        parts.push(format!(
+            "L{}:D{}/{}/{}:{}(blk={},nA={}x{},out={})",
+            idx + 1,
+            f.params.d_a(),
+            f.params.role_dims().d_b(),
+            f.params.role_dims().d_d(),
+            om(&f.params),
+            f.params.blocks().live_blocks,
+            f.params.inner().matrix.output_rank(),
+            f.params.inner().matrix.input_width(),
+            f.output_witness_len,
+        ));
+    }
+    let t = &schedule.terminal;
+    parts.push(format!(
+        "T:D{}(nA={}x{},z={})",
+        t.d_a(),
+        t.inner.matrix.output_rank(),
+        t.inner.matrix.input_width(),
+        t.inner.matrix.input_width() * t.d_a(),
+    ));
+    parts.join(" ")
+}
+
+macro_rules! prepare_track_a_multigroup {
+    (
+        $bit_cfg:ty,
+        $dense_cfg:ty,
+        $label:expr,
+        $d_u:expr,
+        $z_nv:expr,
+        $z_polys:expr,
+        $z_profile:expr,
+        $z_catalog:expr,
+        $z_eval_vecs:expr,
+        $u_evals:expr,
+        $z_point:expr,
+        $u_point:expr,
+        $z_openings:expr,
+        $u_opening:expr
+    ) => {{
+        type BitCfg = $bit_cfg;
+        type DenseCfg = $dense_cfg;
+        type F = <BitCfg as CommitmentConfig>::Field;
+
+        let label: &str = $label;
+        let d_u: usize = $d_u;
+        let z_nv: usize = $z_nv;
+        let z_polys: usize = $z_polys;
+        let z_profile = $z_profile;
+        let z_catalog = &$z_catalog;
+
+        // Plan multi-group batched schedule: precommitted Z (Dense) + final U (BitTable)
+        let u_layout = PolynomialGroupLayout::singleton(d_u);
+        let batch_key = ScheduleLookupKey {
+            root_accumulated_setup_prefix_len: 0,
+            final_group: u_layout,
+            precommitteds: vec![z_profile],
+        };
+        let u_policy = policy_of::<BitCfg>(CHUNKING);
+        let t_plan_start = Instant::now();
+        let mut u_planned = akita_planner::find_schedule(
+            &batch_key,
+            BitCfg::committed_source_contract().unwrap(),
+            &[DenseCfg::committed_source_contract().unwrap()],
+            &u_policy,
+            BitCfg::ring_challenge_config,
+        )
+        .unwrap();
+        let t_plan = t_plan_start.elapsed();
+        for group in &mut u_planned.schedule.terminal.response_shape.layout.groups {
+            group.set_raw_i16_z().unwrap();
+        }
+        let u_profiles = CommittedGroupBatchProfile {
+            final_group: GroupCommitPhaseParams::try_from_params(
+                u_layout,
+                &u_planned.schedule.root.params,
+            )
+            .unwrap(),
+            precommitteds: vec![z_profile],
+        };
+        let schedule = u_planned.schedule.clone();
+        let u_validated = ValidatedScheduleCatalog::try_new(
+            BitCfg::schedule_family_name(),
+            [(u_profiles, u_planned.schedule)],
+            &u_policy,
+            BitCfg::ring_challenge_config,
+        )
+        .unwrap();
+        let u_catalog = TrustedScheduleCatalog::<BitCfg>::new(u_validated, CHUNKING).unwrap();
+
+        let scheme = AkitaCommitmentScheme::<BitCfg>::new(u_catalog);
+        let setup = scheme.setup_prover(d_u, 1 + z_polys).unwrap();
+        let backend = CpuBackend::new(setup.expanded.clone()).unwrap();
+        let verifier_setup = scheme.setup_verifier(&setup).unwrap();
+
+        let z_dense_polys: Vec<DensePoly<F>> = $z_eval_vecs
+            .iter()
+            .map(|evals| DensePoly::from_field_evals(z_nv, evals).unwrap())
+            .collect();
+        let u_poly = DensePoly::from_field_evals(d_u, &$u_evals).unwrap();
+
+        let t_commit_start = Instant::now();
+        let akita_cpu_backend::CommitOutput {
+            committed_group: z_commitment,
+            private_handle: z_hint,
+        } = backend
+            .commit(
+                z_catalog,
+                &backend.import_source(z_dense_polys).unwrap(),
+                GroupContext::scheduler_without_precommitted_groups(),
+            )
+            .unwrap();
+        let precommitteds =
+            PrecommittedGroupProfiles::from_profiles(vec![*z_commitment.profile()]).unwrap();
+        let akita_cpu_backend::CommitOutput {
+            committed_group: u_commitment,
+            private_handle: u_hint,
+        } = backend
+            .commit(
+                scheme.schedules(),
+                &backend.import_source(vec![u_poly]).unwrap(),
+                GroupContext::scheduler_with_precommitted_groups(&precommitteds),
+            )
+            .unwrap();
+        let t_commit = t_commit_start.elapsed();
+
+        let prover_claims = OpeningClaims::from_groups(vec![
+            PolynomialGroupClaims::new($z_point.clone(), $z_openings.clone(), z_commitment.clone())
+                .unwrap(),
+            PolynomialGroupClaims::new($u_point.clone(), vec![$u_opening], u_commitment.clone())
+                .unwrap(),
+        ])
+        .unwrap();
+        let selection = SelectedProverOpeningData::from_committed_claims(
+            prover_claims,
+            vec![z_hint.clone(), u_hint.clone()],
+            scheme.schedules(),
+        )
+        .unwrap()
+        .selection();
+        let verifier = scheme.verifier(verifier_setup).unwrap();
+        let grinding_plan = akita_config::derive_transcript_grinding_plan::<BitCfg>(
+            &schedule,
+            &batch_key.opening_layout().unwrap(),
+            None,
+        )
+        .unwrap();
+        let grinding_bits = grinding_plan.total_nonce_bits();
+
+        (
+            label,
+            scheme,
+            setup,
+            backend,
+            verifier,
+            schedule,
+            z_commitment,
+            u_commitment,
+            z_hint,
+            u_hint,
+            selection,
+            t_plan,
+            t_commit,
+            grinding_bits,
+        )
+    }};
+}
+
+macro_rules! run_track_a_pair_comparison {
+    (
+        $bit_v5:ty,
+        $dense_v5:ty,
+        $bit_pw:ty,
+        $label_v5:expr,
+        $label_pw:expr,
+        $d_u:expr,
+        $z_nv:expr,
+        $z_polys:expr
+    ) => {{
+        type F = <$bit_v5 as CommitmentConfig>::Field;
+        type E = <$bit_v5 as CommitmentConfig>::ExtField;
+
+        let d_u: usize = $d_u;
+        let z_nv: usize = $z_nv;
+        let z_polys: usize = $z_polys;
+
+        // Plan standalone Dense precommit schedule for Z once so both opening
+        // policies share the exact same frozen precommitted Z profile.
+        let z_layout = PolynomialGroupLayout::new(z_nv, z_polys);
+        let z_key = ScheduleLookupKey::single(z_layout);
+        let z_policy = policy_of::<$dense_v5>(CHUNKING);
+        let t_z_plan_start = Instant::now();
+        let mut z_planned = akita_planner::find_schedule(
+            &z_key,
+            <$dense_v5 as CommitmentConfig>::committed_source_contract().unwrap(),
+            &[],
+            &z_policy,
+            <$dense_v5 as CommitmentConfig>::ring_challenge_config,
+        )
+        .unwrap();
+        let t_z_plan = t_z_plan_start.elapsed();
+        for group in &mut z_planned.schedule.terminal.response_shape.layout.groups {
+            group.set_raw_i16_z().unwrap();
+        }
+        let z_profile = GroupCommitPhaseParams::try_from_params(
+            z_layout,
+            &z_planned.schedule.root.params,
+        )
+        .unwrap();
+        let z_profiles = CommittedGroupBatchProfile {
+            final_group: z_profile,
+            precommitteds: Vec::new(),
+        };
+        let z_validated = ValidatedScheduleCatalog::try_new(
+            <$dense_v5 as CommitmentConfig>::schedule_family_name(),
+            [(z_profiles, z_planned.schedule)],
+            &z_policy,
+            <$dense_v5 as CommitmentConfig>::ring_challenge_config,
+        )
+        .unwrap();
+        let z_catalog = TrustedScheduleCatalog::<$dense_v5>::new(z_validated, CHUNKING).unwrap();
+
+        let z_eval_vecs: Vec<Vec<F>> = (0..z_polys)
+            .map(|p| {
+                (0..(1usize << z_nv))
+                    .map(|i| {
+                        F::from_u64(((i as u64).wrapping_mul(31 + p as u64 * 17) ^ 0x5a5a) + 1)
+                    })
+                    .collect()
+            })
+            .collect();
+        let neg_one = -F::one();
+        let u_evals: Vec<F> = (0..(1usize << d_u))
+            .map(|i| {
+                if ((i.wrapping_mul(2654435761) >> 13) & 1) == 1 {
+                    neg_one
+                } else {
+                    F::zero()
+                }
+            })
+            .collect();
+        let z_point: Vec<E> = (0..z_nv)
+            .map(|i| E::from_u64((i as u64).wrapping_mul(13).wrapping_add(5)))
+            .collect();
+        let u_point: Vec<E> = (0..d_u)
+            .map(|i| E::from_u64((i as u64).wrapping_mul(19).wrapping_add(7)))
+            .collect();
+        let z_openings: Vec<E> = z_eval_vecs
+            .iter()
+            .map(|evals| dense_opening_lagrange_base::<F, E>(evals, &z_point))
+            .collect();
+        let u_opening = dense_opening_lagrange_base::<F, E>(&u_evals, &u_point);
+
+        // Prepare both policies before timing so thermal/planning state does
+        // not bias one policy against the other.
+        let (
+            label_a,
+            scheme_a,
+            setup_a,
+            backend_a,
+            verifier_a,
+            schedule_a,
+            z_comm_a,
+            u_comm_a,
+            z_hint_a,
+            u_hint_a,
+            sel_a,
+            t_plan_a,
+            t_commit_a,
+            grind_bits_a,
+        ) = prepare_track_a_multigroup!(
+            $bit_v5,
+            $dense_v5,
+            $label_v5,
+            d_u,
+            z_nv,
+            z_polys,
+            z_profile,
+            z_catalog,
+            z_eval_vecs,
+            u_evals,
+            z_point,
+            u_point,
+            z_openings,
+            u_opening
+        );
+
+        let (
+            label_b,
+            scheme_b,
+            setup_b,
+            backend_b,
+            verifier_b,
+            schedule_b,
+            z_comm_b,
+            u_comm_b,
+            z_hint_b,
+            u_hint_b,
+            sel_b,
+            t_plan_b,
+            t_commit_b,
+            grind_bits_b,
+        ) = prepare_track_a_multigroup!(
+            $bit_pw,
+            $dense_v5,
+            $label_pw,
+            d_u,
+            z_nv,
+            z_polys,
+            z_profile,
+            z_catalog,
+            z_eval_vecs,
+            u_evals,
+            z_point,
+            u_point,
+            z_openings,
+            u_opening
+        );
+
+        let make_pd_a = || {
+            let claims = OpeningClaims::from_groups(vec![
+                PolynomialGroupClaims::new(z_point.clone(), z_openings.clone(), z_comm_a.clone())
+                    .unwrap(),
+                PolynomialGroupClaims::new(u_point.clone(), vec![u_opening], u_comm_a.clone())
+                    .unwrap(),
+            ])
+            .unwrap();
+            SelectedProverOpeningData::from_committed_claims(
+                claims,
+                vec![z_hint_a.clone(), u_hint_a.clone()],
+                scheme_a.schedules(),
+            )
+            .unwrap()
+        };
+        let make_pd_b = || {
+            let claims = OpeningClaims::from_groups(vec![
+                PolynomialGroupClaims::new(z_point.clone(), z_openings.clone(), z_comm_b.clone())
+                    .unwrap(),
+                PolynomialGroupClaims::new(u_point.clone(), vec![u_opening], u_comm_b.clone())
+                    .unwrap(),
+            ])
+            .unwrap();
+            SelectedProverOpeningData::from_committed_claims(
+                claims,
+                vec![z_hint_b.clone(), u_hint_b.clone()],
+                scheme_b.schedules(),
+            )
+            .unwrap()
+        };
+        let make_stmt_a = || {
+            let claims = OpeningClaims::from_groups(vec![
+                PolynomialGroupClaims::new(z_point.clone(), z_openings.clone(), &z_comm_a)
+                    .unwrap(),
+                PolynomialGroupClaims::new(u_point.clone(), vec![u_opening], &u_comm_a).unwrap(),
+            ])
+            .unwrap();
+            GroupBatchStatement::new(sel_a, claims).unwrap()
+        };
+        let make_stmt_b = || {
+            let claims = OpeningClaims::from_groups(vec![
+                PolynomialGroupClaims::new(z_point.clone(), z_openings.clone(), &z_comm_b)
+                    .unwrap(),
+                PolynomialGroupClaims::new(u_point.clone(), vec![u_opening], &u_comm_b).unwrap(),
+            ])
+            .unwrap();
+            GroupBatchStatement::new(sel_b, claims).unwrap()
+        };
+
+        // Warmup both
+        let proof_a = scheme_a
+            .batched_prove(&setup_a, make_pd_a(), &backend_a, label_a.as_bytes(), BasisMode::Lagrange)
+            .unwrap();
+        let proof_b = scheme_b
+            .batched_prove(&setup_b, make_pd_b(), &backend_b, label_b.as_bytes(), BasisMode::Lagrange)
+            .unwrap();
+        verifier_a
+            .batched_verify(&proof_a, label_a.as_bytes(), make_stmt_a(), BasisMode::Lagrange, SetupPolicy::Check(None))
+            .expect("V5 verify warmup");
+        verifier_b
+            .batched_verify(&proof_b, label_b.as_bytes(), make_stmt_b(), BasisMode::Lagrange, SetupPolicy::Check(None))
+            .expect("ProverWorkV1 verify warmup");
+
+        // Interleaved A/B/A/B/A/B prove & verify (5 rounds -> median)
+        let mut prove_a = Vec::with_capacity(5);
+        let mut prove_b = Vec::with_capacity(5);
+        let mut ver_a = Vec::with_capacity(5);
+        let mut ver_b = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            let _ = scheme_a
+                .batched_prove(&setup_a, make_pd_a(), &backend_a, label_a.as_bytes(), BasisMode::Lagrange)
+                .unwrap();
+            prove_a.push(t0.elapsed());
+
+            let t1 = Instant::now();
+            let _ = scheme_b
+                .batched_prove(&setup_b, make_pd_b(), &backend_b, label_b.as_bytes(), BasisMode::Lagrange)
+                .unwrap();
+            prove_b.push(t1.elapsed());
+
+            let t2 = Instant::now();
+            verifier_a
+                .batched_verify(&proof_a, label_a.as_bytes(), make_stmt_a(), BasisMode::Lagrange, SetupPolicy::Check(None))
+                .expect("V5 verify");
+            ver_a.push(t2.elapsed());
+
+            let t3 = Instant::now();
+            verifier_b
+                .batched_verify(&proof_b, label_b.as_bytes(), make_stmt_b(), BasisMode::Lagrange, SetupPolicy::Check(None))
+                .expect("ProverWorkV1 verify");
+            ver_b.push(t3.elapsed());
+        }
+        prove_a.sort();
+        prove_b.sort();
+        ver_a.sort();
+        ver_b.sort();
+
+        for (label, schedule, proof, t_plan, t_commit, t_prove, t_ver, grind_bits) in [
+            (label_a, &schedule_a, &proof_a, t_plan_a, t_commit_a, prove_a[2], ver_a[2], grind_bits_a),
+            (label_b, &schedule_b, &proof_b, t_plan_b, t_commit_b, prove_b[2], ver_b[2], grind_bits_b),
+        ] {
+            let depth = 1 + schedule.recursive_folds.len();
+            let z_len = schedule.terminal.inner.matrix.input_width() * schedule.terminal.d_a();
+            let setup_elems =
+                akita_params::setup_matrix_field_elements_for_schedule(schedule).unwrap();
+            println!(
+                "[BENCH] {label:28} | z_plan={:6.1}ms u_plan={:7.1}ms | depth={depth} | z_len={z_len:6} | proof={:7} B | setup={setup_elems:9} | grind={grind_bits:3}b | commit={:6.1}ms | prove={:7.1}ms | verify={:6.2}ms | {}",
+                t_z_plan.as_secs_f64() * 1e3,
+                t_plan.as_secs_f64() * 1e3,
+                proof.len(),
+                t_commit.as_secs_f64() * 1e3,
+                t_prove.as_secs_f64() * 1e3,
+                t_ver.as_secs_f64() * 1e3,
+                format_schedule_levels(schedule),
+            );
+        }
+    }};
+}
+
+#[test]
+fn track_a_prover_work_policy_multigroup_e2e_small() {
+    on_large_stack(|| {
+        run_track_a_pair_comparison!(
+            TrackA1ABitTableV5,
+            TrackA1ADenseV5,
+            TrackA1ABitTableProverWork,
+            "1A_fp128_small_V5",
+            "1A_fp128_small_ProverWorkV1",
+            16,
+            13,
+            1
+        );
+    });
+}
+
+#[test]
+#[ignore = "full-scale k=2 Track A release benchmark (d_U=22); run with --release -- --ignored --nocapture"]
+fn track_a_selection_policy_comparison_k2() {
+    on_large_stack(|| {
+        run_track_a_pair_comparison!(
+            TrackA1BBitTableV5,
+            TrackA1BDenseV5,
+            TrackA1BBitTableProverWork,
+            "1B_fp64_k2_V5",
+            "1B_fp64_k2_ProverWorkV1",
+            22,
+            17,
+            2
+        );
+        run_track_a_pair_comparison!(
+            TrackA1ABitTableV5,
+            TrackA1ADenseV5,
+            TrackA1ABitTableProverWork,
+            "1A_fp128_k2_V5",
+            "1A_fp128_k2_ProverWorkV1",
+            22,
+            18,
+            1
+        );
+    });
+}
+
+#[test]
+#[ignore = "heavy k=64 release benchmark (d_U=27); run with --release -- --ignored --nocapture"]
+fn track_a_selection_policy_comparison_k64() {
+    on_large_stack(|| {
+        run_track_a_pair_comparison!(
+            TrackA1BBitTableV5,
+            TrackA1BDenseV5,
+            TrackA1BBitTableProverWork,
+            "1B_fp64_k64_V5",
+            "1B_fp64_k64_ProverWorkV1",
+            27,
+            22,
+            2
+        );
+        run_track_a_pair_comparison!(
+            TrackA1ABitTableV5,
+            TrackA1ADenseV5,
+            TrackA1ABitTableProverWork,
+            "1A_fp128_k64_V5",
+            "1A_fp128_k64_ProverWorkV1",
+            27,
+            23,
+            1
+        );
     });
 }

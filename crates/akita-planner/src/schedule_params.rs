@@ -11,6 +11,125 @@ use std::{num::NonZeroUsize, sync::Arc};
 /// One modeled proof byte has the same weight as this many units of protocol work.
 pub(crate) const WORK_ELEMENTS_PER_OBJECTIVE_BYTE: u128 = 1 << 18;
 
+/// Proof-byte penalty weight for [`crate::SelectionPolicyId::MinProverWorkThenExactProofV1`].
+///
+/// One proof byte is weighted as this many prover-work units (scalar field
+/// work units). This keeps prover work as the primary driver of schedule
+/// selection while naturally bounding proof size (preventing multi-MB blowups
+/// when marginal work savings per byte are negligible).
+pub(crate) const PROVER_WORK_PER_OBJECTIVE_BYTE: u128 = 1 << 11;
+
+/// Fixed prover-work overhead charged per non-terminal fold level (session
+/// orchestration, transcript, NTT setup, and sumcheck rounds).
+const PER_FOLD_LEVEL_PROVER_WORK_OVERHEAD: u128 = 4_000_000;
+
+fn ring_matvec_work(num_blocks: usize, output_rank: usize, input_width: usize, ring_dim: usize) -> u128 {
+    let blocks = num_blocks as u128;
+    let rank = output_rank as u128;
+    let width = input_width as u128;
+    let d = ring_dim as u128;
+    let half_log_d = (ring_dim.trailing_zeros() / 2) as u128;
+    // Memory-bound matrix-vector MACs dominate in-cache NTT butterflies, so
+    // weight pointwise rank*width*d at 4x vs log2(d)/2 for NTT butterflies.
+    let pointwise = blocks
+        .saturating_mul(rank)
+        .saturating_mul(width)
+        .saturating_mul(d)
+        .saturating_mul(4);
+    let ntt = blocks
+        .saturating_mul(width.saturating_add(rank))
+        .saturating_mul(d)
+        .saturating_mul(half_log_d);
+    pointwise.saturating_add(ntt)
+}
+
+/// Additive prover-work estimate (in scalar field work units) for one
+/// non-terminal fold edge during `batched_prove`.
+///
+/// At `level == 0` (root), inner (`A * S`) and outer (`B * T`) commitments
+/// happened during `commit`, so `batched_prove` pays for root folding,
+/// opening commitment (`D * Z`), Stage 1/2 sumchecks over `output_witness_len`,
+/// and Stage 2 setup scanning over `natural_setup_field_len`.
+///
+/// At `level >= 1` (recursive fold), `batched_prove` pays for committing the
+/// recursive witness (`A * S` and `B * T`), folding, opening (`D * Z`), and
+/// Stage 1/2 sumchecks.
+pub(crate) fn nonterminal_prover_work_elements(
+    level: usize,
+    params: &CommittedGroupParams,
+    output_witness_len: usize,
+    natural_setup_field_len: usize,
+) -> Result<u128, AkitaError> {
+    let mut work = PER_FOLD_LEVEL_PROVER_WORK_OVERHEAD;
+    if level > 0 {
+        let a_ops = ring_matvec_work(
+            params.blocks().live_blocks,
+            params.inner().matrix.output_rank(),
+            params.inner().matrix.input_width(),
+            params.d_a(),
+        );
+        let b_ops = ring_matvec_work(
+            params.outer_slice_count().get(),
+            params.outer().matrix.output_rank(),
+            params.outer().matrix.input_width(),
+            params.role_dims().d_b(),
+        );
+        work = work.saturating_add(a_ops).saturating_add(b_ops);
+    }
+
+    // Folding S by short challenge c(X) across every group at this level.
+    for group in params.groups() {
+        let fold_elems = (group.profile.blocks.live_blocks as u128)
+            .saturating_mul(group.profile.inner.matrix.input_width() as u128)
+            .saturating_mul(group.profile.inner.matrix.ring_dimension() as u128);
+        work = work.saturating_add(fold_elems.saturating_mul(4));
+        if matches!(
+            group.opening.opening_method,
+            akita_params::OpeningMethod::EvaluationTrace
+        ) {
+            let poly_elems = 1u128
+                .checked_shl(group.profile.group.num_vars() as u32)
+                .unwrap_or(u128::MAX)
+                .saturating_mul(group.profile.group.num_polynomials() as u128);
+            work = work.saturating_add(poly_elems.saturating_mul(2));
+        }
+    }
+
+    // Opening commit D * Z.
+    let d_ops = ring_matvec_work(
+        1,
+        params.open().matrix.output_rank(),
+        params.d_matrix_width(),
+        params.role_dims().d_d(),
+    );
+    work = work.saturating_add(d_ops);
+
+    // Stage 1 + Stage 2 sumchecks, relation witness materialization, and
+    // Stage 2 ExtField setup evaluation scan.
+    let relation_work = (output_witness_len as u128)
+        .saturating_mul(24)
+        .saturating_add((natural_setup_field_len as u128).saturating_mul(12));
+    Ok(work.saturating_add(relation_work))
+}
+
+/// Additive prover-work estimate (in scalar field work units) for the terminal
+/// fold during `batched_prove`: inner commit `A_T * S_T` plus terminal folding.
+pub(crate) fn terminal_prover_work_elements(
+    params: &akita_params::TerminalFoldParams,
+) -> Result<u128, AkitaError> {
+    let a_ops = ring_matvec_work(
+        params.blocks.live_blocks,
+        params.inner.matrix.output_rank(),
+        params.inner.matrix.input_width(),
+        params.d_a(),
+    );
+    let fold_ops = (params.blocks.live_blocks as u128)
+        .saturating_mul(params.inner.matrix.input_width() as u128)
+        .saturating_mul(params.d_a() as u128)
+        .saturating_mul(4);
+    Ok(a_ops.saturating_add(fold_ops))
+}
+
 /// Charge the direct verifier for both scanning field elements and processing
 /// each common-base setup ring. Offloaded edges do not incur this work.
 pub(crate) fn direct_setup_scan_work_elements(
@@ -375,14 +494,32 @@ pub(crate) struct ProofCost {
     nonce_bits: usize,
     expanded_query_count: u64,
     work_elements: u128,
+    prover_work_elements: u128,
 }
 
 impl ProofCost {
+    #[cfg(test)]
     pub(crate) fn new(
         payload_bytes: usize,
         nonce_bytes: usize,
         expanded_query_count: u64,
         work_elements: u128,
+    ) -> Result<Self, AkitaError> {
+        Self::with_prover_work(
+            payload_bytes,
+            nonce_bytes,
+            expanded_query_count,
+            work_elements,
+            0,
+        )
+    }
+
+    pub(crate) fn with_prover_work(
+        payload_bytes: usize,
+        nonce_bytes: usize,
+        expanded_query_count: u64,
+        work_elements: u128,
+        prover_work_elements: u128,
     ) -> Result<Self, AkitaError> {
         let cost = Self {
             payload_bytes,
@@ -390,6 +527,7 @@ impl ProofCost {
             nonce_bits: 0,
             expanded_query_count,
             work_elements,
+            prover_work_elements,
         };
         cost.validate_objective()?;
         Ok(cost)
@@ -405,6 +543,22 @@ impl ProofCost {
             .expect("validated additive proof-and-work cost")
     }
 
+    pub(crate) fn prover_work_score(self) -> u128 {
+        self.checked_prover_work_score()
+            .expect("validated additive prover-work-and-proof cost")
+    }
+
+    pub(crate) fn score_for(self, policy: crate::SelectionPolicyId) -> u128 {
+        match policy {
+            crate::SelectionPolicyId::MinProverWorkThenExactProofV1 => self.prover_work_score(),
+            crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5
+            | crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6 => {
+                self.exact_score()
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn checked_prepend(
         self,
         payload_bytes: usize,
@@ -412,6 +566,25 @@ impl ProofCost {
         nonce_bits: usize,
         expanded_query_count: u64,
         work_elements: usize,
+    ) -> Result<Self, AkitaError> {
+        self.checked_prepend_with_prover_work(
+            payload_bytes,
+            nonce_bytes,
+            nonce_bits,
+            expanded_query_count,
+            work_elements,
+            0,
+        )
+    }
+
+    pub(crate) fn checked_prepend_with_prover_work(
+        self,
+        payload_bytes: usize,
+        nonce_bytes: usize,
+        nonce_bits: usize,
+        expanded_query_count: u64,
+        work_elements: usize,
+        prover_work_elements: u128,
     ) -> Result<Self, AkitaError> {
         let payload_bytes = self
             .payload_bytes
@@ -432,12 +605,17 @@ impl ProofCost {
             .work_elements
             .checked_add(work_elements as u128)
             .ok_or_else(|| AkitaError::InvalidSetup("candidate work overflow".into()))?;
+        let prover_work_elements = self
+            .prover_work_elements
+            .checked_add(prover_work_elements)
+            .ok_or_else(|| AkitaError::InvalidSetup("candidate prover work overflow".into()))?;
         let cost = Self {
             payload_bytes,
             nonce_bytes,
             nonce_bits,
             expanded_query_count,
             work_elements,
+            prover_work_elements,
         };
         cost.validate_objective()?;
         Ok(cost)
@@ -459,17 +637,38 @@ impl ProofCost {
         self.expanded_query_count < akita_params::TRANSCRIPT_GRINDING_QUERY_LIMIT
     }
 
-    pub(crate) fn never_worse(self, other: Self) -> bool {
-        (self.exact_score(), self.proof_bytes()) <= (other.exact_score(), other.proof_bytes())
+    pub(crate) fn never_worse_for(self, policy: crate::SelectionPolicyId, other: Self) -> bool {
+        (self.score_for(policy), self.proof_bytes())
+            <= (other.score_for(policy), other.proof_bytes())
     }
 
+    pub(crate) fn strictly_better_for(self, policy: crate::SelectionPolicyId, other: Self) -> bool {
+        (self.score_for(policy), self.proof_bytes())
+            < (other.score_for(policy), other.proof_bytes())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn never_worse(self, other: Self) -> bool {
+        self.never_worse_for(
+            crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5,
+            other,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn strictly_better(self, other: Self) -> bool {
-        (self.exact_score(), self.proof_bytes()) < (other.exact_score(), other.proof_bytes())
+        self.strictly_better_for(
+            crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5,
+            other,
+        )
     }
 
     fn validate_objective(self) -> Result<(), AkitaError> {
         self.checked_exact_score()
             .ok_or_else(|| AkitaError::InvalidSetup("candidate objective overflow".into()))?;
+        self.checked_prover_work_score().ok_or_else(|| {
+            AkitaError::InvalidSetup("candidate prover-work objective overflow".into())
+        })?;
         Ok(())
     }
 
@@ -477,6 +676,12 @@ impl ProofCost {
         (self.checked_proof_bytes()? as u128)
             .checked_mul(WORK_ELEMENTS_PER_OBJECTIVE_BYTE)?
             .checked_add(self.work_elements)
+    }
+
+    fn checked_prover_work_score(self) -> Option<u128> {
+        (self.checked_proof_bytes()? as u128)
+            .checked_mul(PROVER_WORK_PER_OBJECTIVE_BYTE)?
+            .checked_add(self.prover_work_elements)
     }
 
     fn checked_proof_bytes(self) -> Option<usize> {
